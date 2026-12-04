@@ -6,6 +6,8 @@ import SwiftUI
 // filmstrip with the focused frame larger), the recommended one pre-selected with "Best", reason chips and the
 // faces lined up per person under every frame. 1–9 / click pick, ⇧ adds, Return confirms, A accepts, Z zooms all
 // frames together. State and rules: `SurveySession` (CuratorCore/Survey.swift); keys: `ReviewKeymap` (.survey).
+// M15b: the only place a moment is decided (R1); the footer has Skip and Next only (R5: A and ⌫ are keys, listed
+// in the shortcut bar and the keys card); help is the bar plus the keys card behind ? (R4: no coach, no button).
 // Writes: `LibraryModel.applySurvey` / `undoSurvey`. Motion never delays a key: the state changes at once and the
 // leaving moment is drawn by a separate, non-interactive layer that clears itself after `motionBudget`.
 
@@ -31,7 +33,6 @@ struct SurveyView: View {
     @State private var holdZoom = false
     @State private var centre = ZoomPoint.centre
     @State private var showKeys = false
-    @State private var showCoach = SurveyCoach.shouldShow(seen: UserDefaults.standard.bool(forKey: SurveyCoach.seenKey))
     @State private var departure: SurveyDeparture?
     @State private var forward = true
     @State private var completionTask: Task<Void, Never>?
@@ -60,7 +61,6 @@ struct SurveyView: View {
             ShortcutBar(context: .survey)
         }
         .padding(.horizontal, Space.xxl).padding(.vertical, Space.l)
-        .overlay { if showCoach { coach } }
         .overlay { if showKeys { KeysCard(context: .survey) { showKeys = false } } }
         .focusable().focusEffectDisabled().focused($focused)
         // Down for every key; up only matters for Space (hold to zoom). Repeats are not handled, so a held key never
@@ -104,9 +104,6 @@ struct SurveyView: View {
             }
             .buttonStyle(.glass).help(library.tr("keyZoomSurvey") + " (Z)")
             .disabled(session.current == nil)
-            Button { showKeys.toggle() } label: { Image(systemName: "keyboard") }
-                .buttonStyle(.glass).help(library.tr("reviewKeys"))
-                .accessibilityLabel(library.tr("reviewKeys"))
         }
     }
 
@@ -227,16 +224,16 @@ struct SurveyView: View {
                 .contentTransition(.numericText(value: Double(kept)))
                 .motionAnimation(.quick, value: kept)
             Spacer(minLength: 0)
+            // R5: two buttons. Next applies the keepers shown (the suggestion when untouched); A (accept the
+            // suggestion) and ⌫ (back) stay keys, listed in the shortcut bar and the keys card.
             GlassEffectContainer(spacing: Space.l) {
                 HStack(spacing: Space.l) {
-                    Button { back() } label: { Label(library.tr("back"), systemImage: "arrow.uturn.backward") }
-                        .buttonStyle(.glass).disabled(!session.canGoBack)
                     Button { skip() } label: { Label(library.tr("surveySkip"), systemImage: "forward") }
-                        .buttonStyle(.glass)
-                    Button { confirm(accepting: true) } label: { Label(library.tr("surveyAccept"), systemImage: "sparkles") }
-                        .buttonStyle(.glass).help(library.tr("keyAccept") + " (A)")
+                        .buttonStyle(.glass).help(library.tr("keySkipMoment") + " (S)")
                     Button { confirm(accepting: false) } label: {
-                        Label(library.tr("surveyConfirm"), systemImage: "return").frame(minWidth: Space.giant * 3)
+                        Label(library.tr("surveyNext"), systemImage: "return")
+                            .labelStyle(TrailingIconLabel())
+                            .frame(minWidth: Space.giant * 3)
                     }
                     .buttonStyle(.glassProminent).tint(StatusColor.kept).help(library.tr("keyConfirm") + " (↩)")
                 }
@@ -265,28 +262,6 @@ struct SurveyView: View {
         .motionTransition(.scale(scale: 0.94).combined(with: .opacity))
     }
 
-    var coach: some View {
-        VStack(alignment: .leading, spacing: Space.l) {
-            Text(library.tr("coachTitle")).font(TypeRole.sectionTitle)
-            ForEach(ReviewKeymap.coach, id: \.textKey) { e in
-                HStack(spacing: Space.l) {
-                    Text(e.keys).font(TypeRole.cardTitle).monospaced()
-                        .padding(.horizontal, Space.m).padding(.vertical, Space.xs)
-                        .frame(minWidth: Space.giant * 2)
-                        .background(.ultraThinMaterial, in: .rect(cornerRadius: Radius.small))
-                    Text(library.tr(e.textKey)).font(TypeRole.body).foregroundStyle(.secondary)
-                }
-                .accessibilityElement(children: .combine)
-            }
-            Button(library.tr("coachDismiss")) { dismissCoach() }
-                .buttonStyle(.glassProminent).padding(.top, Space.xs)
-        }
-        .padding(Space.xxxl)
-        .background(.regularMaterial, in: .rect(cornerRadius: Radius.card))
-        .frame(maxWidth: Space.giant * 12)
-        .motionTransition(.scale(scale: 0.96).combined(with: .opacity))
-    }
-
     // MARK: keys
 
     func handle(_ press: KeyPress) -> KeyPress.Result {
@@ -306,7 +281,6 @@ struct SurveyView: View {
         // can reach the buttons and Tab never changes the view. N is "next face" at any time.
         if key == .tab && (!zoomed || mods.contains(.shift)) { return .ignored }
         guard let action = ReviewKeymap.action(for: key, modifiers: mods, in: .survey) else { return .ignored }
-        if showCoach { dismissCoach() }          // the key still acts: the coach never costs a press
         perform(action)
         return .handled
     }
@@ -486,11 +460,6 @@ struct SurveyView: View {
             try? await Task.sleep(for: .milliseconds(1400))
             if !Task.isCancelled && session.finished { end(true) }
         }
-    }
-
-    func dismissCoach() {
-        UserDefaults.standard.set(true, forKey: SurveyCoach.seenKey)
-        withMotion(.fade, reduceMotion: reduceMotion) { showCoach = false }
     }
 
     func end(_ finished: Bool) {

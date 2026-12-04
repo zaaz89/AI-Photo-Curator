@@ -39,11 +39,15 @@ enum SelectionView: String, CaseIterable, Identifiable {
         didSet {
             photoIndex = Dictionary(photos.indices.map { (photos[$0].id, $0) }, uniquingKeysWith: { a, _ in a })
             lookCount = photos.reduce(0) { $0 + (sortVerdict($1) == .check ? 1 : 0) }
+            countAnsweredLooks()
+            photosRevision += 1
             recompute()
         }
     }
     /// Photos flagged "Have a look" (counted once per change of the photos, not per view update).
     private(set) var lookCount = 0
+    /// Of those, the ones the owner already went through in a question review during the analysis (M15b, A5).
+    private(set) var answeredLookCount = 0
     @Published private(set) var events: [TripEvent] = [] { didSet { recompute() } }
     /// The trip `photos` belong to. Marks and moves are refused while it differs from `tripId`:
     /// photo ids are per trip, so an old id would hit another photo in the new trip.
@@ -152,7 +156,11 @@ enum SelectionView: String, CaseIterable, Identifiable {
         searchText = ""
         destination = .journey
         station = nil
-        exportPreviewCount = nil
+        cancelAutoStart()
+        pendingRestart = nil
+        exportPending = false
+        clocksSheet = false
+        loadAnswered()
         if let tripId { UserDefaults.standard.set(tripId, forKey: "trip") }
         Task { await reload() }
     }
@@ -470,8 +478,7 @@ enum SelectionView: String, CaseIterable, Identifiable {
             reviewFilter = nil
             switch page {
             case "home", "journey": open(station: nil)
-            case "photos": open(station: .photos)
-            case "sorting", "analysis": open(station: .analysis)
+            case "photos", "sorting", "analysis": open(station: .analysis)
             case "selection", "decisions", "questions": open(station: .decisions)
             case "export", "album": open(station: .album)
             case "moments": destination = .moments
@@ -623,13 +630,16 @@ enum SelectionView: String, CaseIterable, Identifiable {
 
     /// Adds folders to an album (the open one unless `trip` names another). Every folder is tried; refusals are
     /// shown together. The app proposes each folder's owner (and remembers which camera is whose); a new album
-    /// that still has its default name gets the name the folders suggest. Before the owner pressed Start nothing
-    /// is analysed; afterwards the new photos are sorted at once and the questions open again.
+    /// that still has its default name gets the name the folders suggest. An album that was never analysed starts
+    /// by itself about 2 s after the last folder arrived (M15b, F3: each add restarts the wait); afterwards the new
+    /// photos are sorted at once and the questions open again.
     func addFolders(_ urls: [URL], trip: String? = nil) {
         guard let tripId = trip ?? shownTrip, !urls.isEmpty else { return }
         let isOpen = tripId == shownTrip
         let started = isOpen ? journeyInput.started : true
         let defaultName = isOpen && sources.isEmpty && albumName == tr("newAlbumName")
+        let wasWaiting = autoStartTrip == tripId
+        if wasWaiting { cancelAutoStart() }                      // the wait starts again once these are in
         Task {
             var problems: [String] = [], added = 0
             do {
@@ -651,12 +661,22 @@ enum SelectionView: String, CaseIterable, Identifiable {
                     if !suggested.isEmpty { renameAlbum(suggested, trip: tripId) }
                 }
             } catch { problems.append(describe(error)) }
-            if added > 0 {
-                if started {
-                    // New photos bring new questions and an export that no longer has them: both open again.
-                    for w in ["duplicates", "times", "export"] { try? await api.setStep(trip: tripId, step: w, done: false) }
+            if added > 0 && started {
+                // New photos bring new questions and an export that no longer has them: both open again.
+                for w in ["duplicates", "times", "export"] { try? await api.setStep(trip: tripId, step: w, done: false) }
+                // Early answers point at moments of the old analysis: they no longer hold once new photos come in.
+                if tripId == shownTrip { clearAnswered() } else { UserDefaults.standard.removeObject(forKey: answeredKey(tripId)) }
+                if job.running && job.collection == tripId {
+                    // A pass of this album runs (it was started a moment ago, or an export copies): the new folder
+                    // is picked up by a new pass. A running analysis stops now (settled days stay settled), an
+                    // export finishes first; `pollOnce` starts the analysis when the job has ended.
+                    pendingRestart = tripId
+                    if analysing { try? await api.stopJob(trip: tripId) }
+                } else {
                     do { try await api.startAnalysis(trip: tripId) } catch { problems.append(describe(error)) }
                 }
+            }
+            if added > 0 {
                 if tripId == self.tripId {
                     station = nil
                     await reload()
@@ -665,10 +685,42 @@ enum SelectionView: String, CaseIterable, Identifiable {
                     trips = (try? await api.trips()) ?? trips
                 }
             }
+            if !started && (added > 0 || wasWaiting) && tripId == shownTrip { scheduleAutoStart(trip: tripId) }
             if !problems.isEmpty {
                 errorBanner = ErrorBannerInfo(error: HumanError(kind: .invalid, message: problems.joined(separator: "\n"), details: ""))
             }
         }
+    }
+
+    // MARK: automatic start (M15b, F3)
+
+    /// The album whose analysis starts by itself in a moment (folders were just added to it).
+    @Published private(set) var autoStartTrip: String?
+    private var autoStartTask: Task<Void, Never>?
+    /// How long the app waits after the last added folder before the analysis starts by itself.
+    static let autoStartDelay: Duration = .seconds(2)
+    /// An album whose analysis must start again once its running job has ended (a folder came in meanwhile).
+    private var pendingRestart: String?
+
+    /// Starts the analysis of `trip` after `autoStartDelay`, unless another folder arrives first (that restarts
+    /// the wait), the album changes, its folders are gone or it was started meanwhile.
+    func scheduleAutoStart(trip: String) {
+        autoStartTask?.cancel()
+        autoStartTrip = trip
+        autoStartTask = Task { [weak self] in
+            try? await Task.sleep(for: LibraryModel.autoStartDelay)
+            guard !Task.isCancelled, let self, self.autoStartTrip == trip else { return }
+            self.autoStartTrip = nil
+            self.autoStartTask = nil
+            guard trip == self.shownTrip, !self.sources.isEmpty, !self.journeyInput.started else { return }
+            self.startAlbum()
+        }
+    }
+
+    func cancelAutoStart() {
+        autoStartTask?.cancel()
+        autoStartTask = nil
+        autoStartTrip = nil
     }
 
     // MARK: events
@@ -688,9 +740,19 @@ enum SelectionView: String, CaseIterable, Identifiable {
 
     // MARK: album assistant
 
-    /// "+ New Album" (⌘N, M14a): makes an empty album and opens it on its first station, where folders are dropped
-    /// or added and Start begins the sorting. It arrives in the sidebar at once.
-    func newAlbum(with folders: [URL] = []) {
+    /// "+ New Album" (⌘N, M15b F2): the folder panel comes first (a sheet on the window); the album is made only
+    /// when the owner chose folders, so a cancelled panel leaves nothing behind. The analysis then starts by itself.
+    func newAlbum() {
+        Task {
+            let urls = await pickFolders(prompt: tr("newAlbumPanelPrompt"), message: tr("newAlbumPanelMessage"))
+            guard !urls.isEmpty else { return }
+            newAlbum(with: urls)
+        }
+    }
+
+    /// Makes an album with these folders (dropped on the empty state, or chosen in `newAlbum()`) and opens it on
+    /// its path; it arrives in the sidebar at once. Without folders it stays empty (tests only).
+    func newAlbum(with folders: [URL]) {
         reviewFilter = nil
         Task {
             do {
@@ -758,20 +820,17 @@ enum SelectionView: String, CaseIterable, Identifiable {
         mark(blurry, ["rejected": .bool(true)], name: tr("leaveOutAllBlurry"))
     }
 
-    /// The last finished export of this album (folder and success), for the Export sheet.
-    @Published private(set) var lastExport: (folder: String, ok: Bool)?
-    func clearLastExport() { lastExport = nil }
     private func jobFinished() {
         if let p = pendingSearch, p.trip == tripId, job.error == nil {
             pendingSearch = nil
             searchText = p.query
             runSearch()
         }
-        if let f = job.exportFolder, job.collection == tripId {
-            lastExport = (f, job.exportOK ?? false)
+        if let f = job.exportFolder, let tripId, job.collection == tripId {
+            lastExport = ExportResult(trip: tripId, folder: f, ok: job.exportOK ?? false)
             if job.exportOK == true {
                 markStep("export")
-                if let tripId { UserDefaults.standard.set(f, forKey: "exportFolder.\(tripId)") }
+                UserDefaults.standard.set(f, forKey: "exportFolder.\(tripId)")
             }
         }
     }
@@ -796,6 +855,7 @@ enum SelectionView: String, CaseIterable, Identifiable {
             saveSnapshots()
             for f in ReviewFilter.allCases { UserDefaults.standard.removeObject(forKey: "review.\(id).\(f.rawValue)") }
             UserDefaults.standard.removeObject(forKey: "exportFolder.\(id)")
+            UserDefaults.standard.removeObject(forKey: answeredKey(id))
             if tripId == id { tripId = trips.first?.id }
             let mb = max(1, Int((Double(r.freedBytes) / 1_048_576).rounded()))
             message = String(format: tr("albumRemoved"), name, mb)
@@ -911,8 +971,14 @@ enum SelectionView: String, CaseIterable, Identifiable {
         if wasRunning && !job.running {
             await pollEvents()                                   // the last events (final keepers) before the reload
             await reload(); analysisFinishedTick += 1; jobFinished()
-            // The window was closed while sorting ("I keep working"): the work is done, so the app quits now.
-            if !NSApp.windows.contains(where: { $0.identifier?.rawValue.hasPrefix("main") == true && ($0.isVisible || $0.isMiniaturized) }) {
+            await refreshEarlyQuestions()
+            if let again = pendingRestart, again == tripId {
+                // A folder came in while this album's job ran: the next pass reads it (only new photos are analysed);
+                // the next poll sees it running.
+                pendingRestart = nil
+                do { try await api.startAnalysis(trip: again) } catch { report(error) { [weak self] in self?.analyse() } }
+            } else if !NSApp.windows.contains(where: { $0.identifier?.rawValue.hasPrefix("main") == true && ($0.isVisible || $0.isMiniaturized) }) {
+                // The window was closed while sorting ("I keep working"): the work is done, so the app quits now.
                 NSApp.terminate(nil)
             }
         }
@@ -944,6 +1010,8 @@ enum SelectionView: String, CaseIterable, Identifiable {
             lastStreamReload = Date()
             await reload()
         }
+        // A5: a settled day may bring questions that can be answered while the analysis goes on.
+        if !change.settledDays.isEmpty { await refreshEarlyQuestions() }
     }
     /// Analysis of this album runs (not descriptions or an export).
     var analysing: Bool { job.running && job.collection == tripId && (job.kind ?? "analysis") == "analysis" }
@@ -1027,22 +1095,27 @@ enum SelectionView: String, CaseIterable, Identifiable {
         let started = steps["import"] == true || (o?.analysis?.settled ?? 0) > 0 || photos.contains { $0.focus != nil }
         let albumCount: Int? = o?.funnel?.inAlbum ?? o?.export.photos
         let inAlbum: Int = exportPreviewCount ?? albumCount ?? photos.filter(\.goesToAlbumDespiteFocus).count
+        let exportRuns = exporting
         return JourneyInput(
             folders: sources.count,
             photos: photos.count,
             started: started,
+            startsSoon: autoStartTrip != nil && autoStartTrip == tripId,
             analysing: analysing,
             analysisFailed: mine && !job.running && analysisJob && job.phase == .failed,
             progress: analysing ? job.progress / 100 : 0,
             daysTotal: total,
             daysSettled: min(settled, total),
-            openMoments: o?.moments.needYou ?? 0,
-            haveALook: lookCount,
-            unsureClocks: o?.clocks.pending ?? 0,
+            // Questions answered during the analysis (A5) are not asked again after it.
+            openMoments: max(0, (o?.moments.needYou ?? 0) - answeredOpenMoments),
+            haveALook: max(0, lookCount - answeredLookCount),
+            // A6: "Done" in the clocks sheet marks `times`; the clocks are no longer a question then.
+            unsureClocks: steps["times"] == true ? 0 : (o?.clocks.pending ?? 0),
+            earlyQuestions: analysing ? earlyQueue.count : 0,
             decisionsDone: steps["duplicates"] == true,
             inAlbum: inAlbum,
-            exporting: mine && job.running && job.kind == "export",
-            exportProgress: mine && job.kind == "export" ? job.progress / 100 : 0,
+            exporting: exportRuns,
+            exportProgress: exportRuns ? job.progress / 100 : 0,
             exported: exported)
     }
 
@@ -1072,9 +1145,10 @@ enum SelectionView: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Start: the owner is done adding folders; sorting begins (the path moves on to Sorting).
+    /// Start: sorting begins now (the automatic start does the same about 2 s after the last added folder).
     func startAlbum() {
         guard let tripId = shownTrip else { return }
+        cancelAutoStart()
         steps["import"] = true
         station = nil
         Task {
@@ -1084,35 +1158,153 @@ enum SelectionView: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The system folder panel; the chosen folders go to `trip` (the open album when nil).
-    func chooseFolders(trip: String? = nil) {
+    /// The system folder panel, as a sheet on the album window when it is on screen (F2), else on its own.
+    /// Returns the chosen folders; nothing when the owner cancelled.
+    func pickFolders(prompt: String, message: String, multiple: Bool = true, canCreate: Bool = false) async -> [URL] {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        panel.allowsMultipleSelection = true
-        panel.prompt = tr("addFolders")
-        panel.message = tr("chooseFoldersMessage")
-        guard panel.runModal() == .OK else { return }
-        addFolders(panel.urls, trip: trip)
+        panel.allowsMultipleSelection = multiple
+        panel.canCreateDirectories = canCreate
+        panel.prompt = prompt
+        panel.message = message
+        let response: NSApplication.ModalResponse
+        if let window = albumWindow, window.attachedSheet == nil {
+            response = await panel.beginSheetModal(for: window)
+        } else {
+            response = panel.runModal()
+        }
+        return response == .OK ? panel.urls : []
     }
 
-    /// Changes on every Export press of the path; the album station's export panel opens its folder panel.
-    @Published var exportRequest = 0
-    /// An Export press waits for the export panel (it may be appearing, or its preview still loading).
-    var exportPending = false
-    /// Export: goes to the Album station and asks its export panel to choose a folder as soon as it is ready.
-    func requestExport() {
-        station = nil
-        exportPending = true
-        exportRequest += 1
+    /// The main window, when it is on screen (folder panels attach to it as sheets).
+    private var albumWindow: NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible && !$0.isMiniaturized }
     }
-    /// How many photos the export panel's current choice would copy (the primary button's number); nil when the
-    /// panel is not on screen (the album's own count is used then).
-    @Published var exportPreviewCount: Int?
+
+    /// The folder panel; the chosen folders go to `trip` (the open album when nil).
+    func chooseFolders(trip: String? = nil) {
+        Task {
+            let urls = await pickFolders(prompt: tr("addFolders"), message: tr("chooseFoldersMessage"))
+            if !urls.isEmpty { addFolders(urls, trip: trip) }
+        }
+    }
+
+    // MARK: export (M15b, E1: the choice, the plan and the progress belong to the album, not to a view)
+
+    /// A finished export: which album, where it went, whether every file was verified.
+    struct ExportResult: Equatable {
+        let trip: String
+        let folder: String
+        let ok: Bool
+    }
+    /// The last finished export in this session (`shownExportResult` is the open album's).
+    @Published private(set) var lastExport: ExportResult?
+    var shownExportResult: ExportResult? { lastExport?.trip == tripId ? lastExport : nil }
+
+    /// The export choice per album, kept while the app runs (it survives leaving the Album step).
+    @Published private var exportChoices: [String: ExportChoice] = [:]
+    var exportChoice: ExportChoice {
+        get { tripId.flatMap { exportChoices[$0] } ?? ExportChoice() }
+        set { if let tripId { exportChoices[tripId] = newValue } }
+    }
+
+    /// The export plan of an album for one choice and one state of its photos.
+    struct ExportPlan {
+        let trip: String
+        let choice: ExportChoice
+        let revision: Int
+        let preview: ExportPreview
+    }
+    @Published private(set) var exportPlan: ExportPlan?
+    /// Changes whenever the photos change (a plan made before is out of date then).
+    private(set) var photosRevision = 0
+    /// The open album's plan, possibly for an older choice while the new one loads.
+    var exportPreview: ExportPreview? { exportPlan?.trip == tripId ? exportPlan?.preview : nil }
+    /// The plan on hand belongs to the open album, its current choice and its current photos.
+    var exportPreviewFresh: Bool {
+        guard let p = exportPlan, p.trip == tripId else { return false }
+        return p.choice == exportChoice && p.revision == photosRevision
+    }
+    /// How many photos the current choice copies (the primary button's number); nil until its plan is there. A plan
+    /// a few marks old still counts here (no flicker while the new one loads); the export itself waits for a fresh one.
+    var exportPreviewCount: Int? {
+        guard let p = exportPlan, p.trip == tripId, p.choice == exportChoice else { return nil }
+        return p.preview.photoIds.count
+    }
+    /// What the export panel waits for: a new plan is loaded when this changes.
+    var exportPlanKey: String {
+        let c = exportChoice
+        return "\(tripId ?? "")|\(loadedTripId ?? "")|\(c.kind.rawValue)|\(c.bestCount)|\(c.folders)|\(c.template)|\(photosRevision)"
+    }
+
+    /// Loads the plan for the open album's current choice; an Export press that waited for it goes on.
+    func loadExportPreview() async throws {
+        guard let t = tripId else { return }
+        let c = exportChoice, rev = photosRevision
+        let p = try await api.exportPreview(trip: t, choice: c)
+        guard t == tripId else { return }
+        exportPlan = ExportPlan(trip: t, choice: c, revision: rev, preview: p)
+        if exportPending && exportPreviewFresh { chooseExportFolder() }
+    }
+
+    /// An Export press waits for the plan of the current choice.
+    private(set) var exportPending = false
+    /// Export: the Album step shows, then the folder panel opens as soon as the plan is there.
+    func requestExport() {
+        open(station: nil)
+        if exportPreviewFresh { chooseExportFolder(); return }
+        exportPending = true
+        Task {
+            do { try await loadExportPreview() }
+            catch {
+                exportPending = false
+                let cancelled = error is CancellationError || (error as? URLError)?.code == .cancelled
+                if !cancelled { report(error) { [weak self] in self?.requestExport() } }
+            }
+        }
+    }
+
+    /// The album whose export the owner cancelled (the export card says so until the next export).
+    @Published private(set) var exportCancelledTrip: String?
+
+    /// The export's folder panel is open (`chooseExportFolder`).
+    private var exportPicking = false
+
+    /// The folder panel for the export (a sheet), then the copy starts with the current choice.
+    func chooseExportFolder() {
+        exportPending = false
+        // One folder panel at a time: a second press while it is open (it would open app-modal) starts nothing.
+        guard !exportPicking, let t = tripId, exportPreviewFresh, (exportPreview?.files ?? 0) > 0, !job.running else { return }
+        let c = exportChoice
+        exportPicking = true
+        Task {
+            let urls = await pickFolders(prompt: tr("exportHere"), message: tr("exportWhere"), multiple: false, canCreate: true)
+            exportPicking = false
+            guard let url = urls.first, t == tripId, !job.running else { return }
+            if lastExport?.trip == t { lastExport = nil }
+            exportCancelledTrip = nil
+            do { try await api.startExport(trip: t, destination: url.path, choice: c); await pollOnce() }
+            catch { report(error) { [weak self] in self?.chooseExportFolder() } }
+        }
+    }
+
+    /// Cancel next to the export's progress: files already copied stay, nothing else changes.
+    func cancelExport() {
+        exportCancelledTrip = tripId
+        stopJob()
+    }
+
+    /// An export of the open album runs (from the engine's job, so it is right after any navigation).
+    var exporting: Bool { job.running && job.kind == "export" && tripId != nil && job.collection == tripId }
+
+    /// Exports whose completion moment already played, by folder: it plays once (E2).
+    private(set) var celebratedExports: Set<String> = []
+    func exportCelebrated(_ folder: String) { celebratedExports.insert(folder) }
 
     /// The folder of this album's last verified export (remembered across launches).
     var exportFolder: String? {
-        if let last = lastExport, last.ok { return last.folder }
+        if let last = shownExportResult, last.ok { return last.folder }
         guard let tripId else { return nil }
         return UserDefaults.standard.string(forKey: "exportFolder.\(tripId)")
     }
@@ -1125,33 +1317,77 @@ enum SelectionView: String, CaseIterable, Identifiable {
         NSWorkspace.shared.open(URL(fileURLWithPath: f))
     }
 
-    // MARK: questions (station 3)
+    // MARK: questions (step 2)
 
-    /// The question review runs for the path: when it ends, the questions count as answered. Read by the quick
+    /// The question review runs for the path: when it ends, its questions count as answered. Read by the quick
     /// review, which hides its filter picker meanwhile (R3: another filter's queue must not answer the questions).
-    private(set) var questionReview = false
+    @Published private(set) var questionReview = false
+    /// What the running question review asked, and whether it ran during the analysis (A5: then finishing it
+    /// answers only these questions; the days still to come bring their own).
+    private var reviewAsked: (early: Bool, moments: Set<Int>, photos: Set<Int>)?
+
+    /// A5: the questions of the analysed days while the analysis runs (empty otherwise).
+    @Published private(set) var earlyQueue = EarlyQuestions()
+    /// Questions answered in a review during the analysis, per album (kept across launches until the album's
+    /// questions are answered as a whole): moments and single photos.
+    private var answeredMoments: Set<Int> = []
+    private var answeredPhotos: Set<Int> = []
+    /// Of the answered moments, those the engine still counts as open (left out entirely, so no keeper was chosen).
+    @Published private(set) var answeredOpenMoments = 0
 
     /// The open questions (M14c): moments without a clear best frame go to Survey, the "Have a look" photos that
-    /// are not frames of those moments to the single review afterwards (time order).
+    /// are not frames of those moments to the single review afterwards (time order). Questions already answered
+    /// during the analysis are left out.
     func questions() async -> (moments: [SurveyMoment], singles: [Int]) {
         guard let trip = shownTrip else { return ([], []) }
         let unclear = ((try? await api.moments(trip: trip)) ?? []).filter { !$0.clear && $0.members.count > 1 }
+        guard trip == shownTrip else { return ([], []) }
+        let stillOpen = unclear.filter { answeredMoments.contains($0.id) }.count
+        if stillOpen != answeredOpenMoments { answeredOpenMoments = stillOpen }
         let inMoments = Set(unclear.flatMap { $0.members.map(\.id) })
-        let singles = photos.filter { sortVerdict($0) == .check && !inMoments.contains($0.id) }.map(\.id)
-        return (unclear.map { SurveyMoment($0) }, singles)
+        let open = unclear.filter { !answeredMoments.contains($0.id) }
+        let singles = photos.filter { sortVerdict($0) == .check && !inMoments.contains($0.id) && !answeredPhotos.contains($0.id) }.map(\.id)
+        return (open.map { SurveyMoment($0) }, singles)
     }
 
-    /// "Answer N questions": Survey over the unclear moments, then a quick review of the other photos.
+    /// The questions of the days the analysis has settled (A5). Called when a day settles, after a question review
+    /// and when the analysis ends (then the queue empties and the answered moments are counted again).
+    func refreshEarlyQuestions() async {
+        guard shownTrip != nil else { return }
+        let q = await questions()
+        var next = EarlyQuestions()
+        if analysing {
+            let stream = sortStream
+            next = earlyQuestions(moments: q.moments.map { (id: $0.id, frames: $0.frames) }, singles: q.singles,
+                                  isSettled: { stream.isSettled($0) },
+                                  answeredMoments: answeredMoments, answeredPhotos: answeredPhotos)
+        }
+        if next != earlyQueue { earlyQueue = next }
+    }
+
+    /// "Answer N questions": Survey over the unclear moments, then a quick review of the other photos. During the
+    /// analysis only the questions of the settled days.
     func answerQuestions() {
         Task {
-            let q = await questions()
+            let early = analysing
+            var q = await questions()
+            if early {
+                let stream = sortStream
+                let e = earlyQuestions(moments: q.moments.map { (id: $0.id, frames: $0.frames) }, singles: q.singles,
+                                       isSettled: { stream.isSettled($0) }, answeredMoments: [], answeredPhotos: [])
+                let asked = Set(e.moments)
+                q = (moments: q.moments.filter { asked.contains($0.id) }, singles: e.singles)
+                if e != earlyQueue { earlyQueue = e }
+            }
             if q.moments.isEmpty && q.singles.isEmpty {
-                // Only clocks are left: they are answered on People & Clocks.
-                if journeyInput.unsureClocks > 0 { destination = .people } else { acceptQuestions() }
+                if early { return }
+                // Only clocks are left (A6): their lanes open in a sheet over the path, never on a page outside it.
+                if journeyInput.unsureClocks > 0 { clocksSheet = true } else { acceptQuestions() }
                 return
             }
             guard loadedTripId != nil, !photos.isEmpty else { return }
             questionReview = true
+            reviewAsked = (early: early, moments: Set(q.moments.map(\.id)), photos: Set(q.singles))
             reviewSubset = q.singles
             surveyRequest = q.moments.isEmpty ? nil : SurveyRequest(moments: q.moments, standalone: false)
             reviewFilter = .decisions
@@ -1174,20 +1410,77 @@ enum SelectionView: String, CaseIterable, Identifiable {
         offerUndo(tr("acceptedRest"))
     }
 
-    /// The quick review closed. A finished question review answers the questions; the path moves on.
+    /// The quick review closed. A finished question review answers its questions; after the analysis that means
+    /// the album's questions (the path moves on, and the clocks sheet follows when clocks are left, A6).
     func reviewClosed(finished: Bool) {
-        if questionReview && finished {
-            markStep("duplicates")
-            if journeyInput.unsureClocks == 0 { markStep("times") }
-            station = nil
+        let asked = reviewAsked
+        reviewAsked = nil
+        if questionReview && finished, let asked {
+            if asked.early {
+                answeredMoments.formUnion(asked.moments)
+                answeredPhotos.formUnion(asked.photos)
+                saveAnswered()
+                countAnsweredLooks()
+                Task { await refreshEarlyQuestions() }
+            } else {
+                markStep("duplicates")
+                if journeyInput.unsureClocks > 0 { clocksSheet = true } else { markStep("times") }
+                clearAnswered()
+                station = nil
+            }
         }
         questionReview = false
+    }
+
+    /// A6: the camera clocks to check, in a sheet over the path.
+    @Published var clocksSheet = false
+
+    /// Done in the clocks sheet: the clocks count as checked, and the questions too when the clocks were the last.
+    func clocksAnswered() {
+        let input = journeyInput
+        clocksSheet = false
+        markStep("times")
+        if input.openMoments == 0 && input.haveALook == 0 && !input.analysing { markStep("duplicates") }
+        open(station: nil)                                   // back on the path, wherever the sheet was opened
+    }
+
+    private func answeredKey(_ trip: String) -> String { "questions.answered.\(trip)" }
+
+    /// The questions answered during an analysis of the open album (after an album switch or a relaunch).
+    private func loadAnswered() {
+        answeredMoments = []
+        answeredPhotos = []
+        answeredOpenMoments = 0
+        earlyQueue = EarlyQuestions()
+        reviewAsked = nil
+        guard let tripId, let d = UserDefaults.standard.dictionary(forKey: answeredKey(tripId)) else { return }
+        answeredMoments = Set(d["moments"] as? [Int] ?? [])
+        answeredPhotos = Set(d["photos"] as? [Int] ?? [])
+    }
+
+    private func saveAnswered() {
+        guard let tripId else { return }
+        UserDefaults.standard.set(["moments": Array(answeredMoments), "photos": Array(answeredPhotos)], forKey: answeredKey(tripId))
+    }
+
+    private func clearAnswered() {
+        answeredMoments = []
+        answeredPhotos = []
+        answeredOpenMoments = 0
+        answeredLookCount = 0
+        if let tripId { UserDefaults.standard.removeObject(forKey: answeredKey(tripId)) }
+    }
+
+    /// How many "Have a look" photos were already answered during the analysis (counted when the photos change).
+    private func countAnsweredLooks() {
+        answeredLookCount = answeredPhotos.isEmpty ? 0
+            : photos.reduce(0) { $0 + (answeredPhotos.contains($1.id) && sortVerdict($1) == .check ? 1 : 0) }
     }
 
     // MARK: sidebar status per album
 
     @Published private(set) var snapshots: [String: JourneySnapshot] = [:]
-    private static let snapshotsKey = "journey.snapshots.v1"
+    private static let snapshotsKey = "journey.snapshots.v2"      // v2 (M15b): new JourneyInput fields
 
     private static func loadSnapshots() -> [String: JourneySnapshot] {
         guard let data = UserDefaults.standard.data(forKey: snapshotsKey),
@@ -1217,6 +1510,8 @@ enum SelectionView: String, CaseIterable, Identifiable {
         let runs = job.running && job.collection == trip.id
         input.analysing = runs && (job.kind ?? "analysis") == "analysis"
         input.exporting = runs && job.kind == "export"
+        input.startsSoon = false                             // the wait belongs to the open album only
+        if !input.analysing { input.earlyQuestions = 0 }
         if input.analysing { input.progress = job.progress / 100 }
         if input.exporting { input.exportProgress = job.progress / 100 }
         return AlbumJourney(input)

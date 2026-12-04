@@ -6,7 +6,8 @@ import SwiftUI
 /// for the frames of a moment, ? the keys. Every key comes from `ReviewKeymap` (M12d, M14c); keys it does not know
 /// pass through (VoiceOver, menus). Every decision is written at once; nothing is ever deleted.
 /// M14c: moments are decided in Survey (`SurveyView`): the question review opens on it, then goes on here with the
-/// other photos.
+/// other photos. M15b (R1, R4): this view decides single photos only (no face-comparison side panel; a frame of a
+/// moment offers Compare, C, which opens Survey); the keys card opens with ? only (no toolbar button).
 struct QuickReviewView: View {
     @EnvironmentObject var library: LibraryModel
     @State var filter: ReviewFilter
@@ -46,31 +47,7 @@ struct QuickReviewView: View {
                         EndCard(session: session, filter: filter, again: { f, ids in begin(f, ids: ids) }, close: close)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let p = photo {
-                        HStack(alignment: .top, spacing: 0) {
-                            stage(p).frame(maxWidth: .infinity, maxHeight: .infinity)
-                            if let siblings = momentFrames(p), siblings.count > 1 {
-                                // The same people in every frame of this moment, enlarged, next to each other.
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(spacing: Space.m) {
-                                        Text(String(format: library.tr("compareFrames"), siblings.count))
-                                            .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                                        Spacer(minLength: 0)
-                                        Button { openSurvey() } label: {
-                                            Label(library.tr("compare") + "  C", systemImage: "rectangle.split.2x1")
-                                        }
-                                        .buttonStyle(.glass).help(library.tr("compareHelp"))
-                                    }
-                                    ScrollView([.vertical, .horizontal]) {
-                                        FaceComparison(frames: siblings, current: p.id, faceSize: showFaces ? 132 : 104) { f in jump(to: f.id) }
-                                    }
-                                    .scrollIndicators(.never)
-                                }
-                                .padding(16)
-                                .frame(maxWidth: 560, maxHeight: .infinity, alignment: .topLeading)
-                                .background(.white.opacity(0.05), in: .rect(cornerRadius: 18))
-                                .padding(.trailing, 22).padding(.vertical, 6)
-                            }
-                        }
+                        stage(p).frame(maxWidth: .infinity, maxHeight: .infinity)
                         bottom(p).padding(.horizontal, 22).padding(.bottom, 18)
                     } else if started {
                         GuideEmpty(symbol: "checkmark.circle", title: library.tr("reviewNothing"), text: library.tr("reviewNothingText"))
@@ -154,9 +131,6 @@ struct QuickReviewView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Button { showKeys.toggle() } label: { Image(systemName: "keyboard") }
-                .buttonStyle(.glass).help(library.tr("reviewKeys"))
-                .accessibilityLabel(library.tr("reviewKeys"))
         }
         .overlay(alignment: .bottom) {
             GeometryReader { g in
@@ -231,6 +205,13 @@ struct QuickReviewView: View {
                 }
                 if p.favorite { Image(systemName: "heart.fill").foregroundStyle(.pink) }
                 Spacer()
+                // R1: a frame of a moment is decided in Survey, the one moment UI (also C).
+                if isMomentFrame(p) {
+                    Button { openSurvey() } label: {
+                        Label(library.tr("compare") + "  C", systemImage: "rectangle.split.3x1")
+                    }
+                    .buttonStyle(.glass).help(library.tr("compareHelp"))
+                }
                 Text("\(p.clock) · \(p.owner)").font(.callout).foregroundStyle(.secondary).monospacedDigit()
             }
             GlassEffectContainer(spacing: 12) {
@@ -298,13 +279,6 @@ struct QuickReviewView: View {
     }
 
     func favourite() { if let p = photo { library.toggleFavourite(p.id) } }
-
-    /// Click a frame in the comparison: show that frame (no decision is recorded for the one left).
-    func jump(to id: Int) {
-        guard session.queue.contains(id) else { return }
-        session.jump(to: id)
-        library.setReviewBookmark(filter, session.current)
-    }
 
     func close() {
         if session.finished { library.setReviewBookmark(filter, nil) }
@@ -433,6 +407,9 @@ struct QuickReviewView: View {
         guard let g = p.duplicate?.group, ["exact", "near"].contains(p.duplicate?.category ?? "") else { return nil }
         return library.photos.filter { $0.duplicate?.group == g }
     }
+
+    /// The photo is one of several frames of a moment, so Survey can open on it.
+    func isMomentFrame(_ p: Photo) -> Bool { (momentFrames(p)?.count ?? 0) > 1 }
 
     func reasonText(_ code: String, _ p: Photo) -> String { library.trCode("why2_", code, other: "reason_other") }
 

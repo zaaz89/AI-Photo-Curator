@@ -136,15 +136,45 @@ final class FakeEngine: URLProtocol, @unchecked Sendable {
 }
 
 extension LibraryModelTests {
-    /// M14a: "+ New Album" makes an empty album and opens its path on Photos; nothing is analysed before Start.
+    /// M14a/M15b: an album is made with its folders (⌘N asks for them first, F2) and opens on its path; without a
+    /// folder nothing is analysed and nothing starts by itself.
     @Test func newAlbumOpensOnItsFirstStationWithoutSorting() async {
         let m = await model()
-        m.newAlbum()
+        m.newAlbum(with: [])
         await waitUntil { m.tripId == "new-album" }
         #expect(FakeEngine.writes.contains("CREATE"))
         #expect(m.tripId == "new-album" && m.destination == .journey && m.station == nil)
         try? await Task.sleep(for: .milliseconds(100))
         #expect(!FakeEngine.writes.contains { $0.contains("/index") })
+        #expect(m.autoStartTrip == nil && !m.journeyInput.startsSoon)
+    }
+
+    /// M15b (F3): the automatic start waits, a new add restarts the wait, and it never starts an album that has no
+    /// folder or was started already.
+    @Test func automaticStartWaitsAndNeverStartsWithoutFolders() async {
+        let m = await model()
+        m.scheduleAutoStart(trip: "a")
+        #expect(m.autoStartTrip == "a" && m.journeyInput.startsSoon)
+        m.scheduleAutoStart(trip: "a")                           // another folder: the wait starts again
+        #expect(m.autoStartTrip == "a")
+        try? await Task.sleep(for: .milliseconds(2300))
+        #expect(m.autoStartTrip == nil)
+        #expect(!FakeEngine.writes.contains { $0.contains("/index") })   // no folder in the fake album
+        m.scheduleAutoStart(trip: "a")
+        m.cancelAutoStart()
+        #expect(m.autoStartTrip == nil && !m.journeyInput.startsSoon)
+    }
+
+    /// M15b (E1): the export choice belongs to its album and survives leaving the Album step or the album.
+    @Test func exportChoiceIsKeptPerAlbum() async {
+        let m = await model()
+        m.exportChoice.kind = .best
+        m.exportChoice.bestCount = 45
+        m.tripId = "b"
+        #expect(m.exportChoice.kind == .googlePhotos && m.exportPreviewCount == nil)
+        m.tripId = "a"
+        #expect(m.exportChoice.kind == .best && m.exportChoice.bestCount == 45)
+        #expect(!m.exporting)
     }
 
     /// M14a: × on a folder chip asks the engine to take that folder out of the open album.

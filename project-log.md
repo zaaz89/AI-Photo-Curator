@@ -559,3 +559,16 @@ Token check OK (padding 108→102, cornerRadius 26→22, fontSystemSize 5→4, a
 Swift NOT compiled, Swift tests NOT run (Linux; toolchain download blocked). Python untouched.
 Compile-risk spots and the visual checklist: `notes/m15-apple-polish.md`.
 Open: packages 2 to 4 (owner picks order); `questionReview` should be @Published.
+
+### 2026-12-04, Claude (project thread): M15b journey part (package 2A)
+Same branch `claude/apple-polish`, not committed. Three steps (Analysis, Questions, Album): the folders are the
+adding state of Analysis and the analysis starts by itself 2 s after the last folder; ⌘N asks for folders first (sheet)
+and makes nothing on Cancel; no disabled primary while analysing (questions of settled days can be answered during the
+analysis, otherwise the button is hidden); clock questions in a sheet over the path (no dead end); `questionReview`
+published; export choice, plan, progress and result per album in `LibraryModel`; Album step = compact cover → export
+choice → days, no thumbnail preview, one celebration, Open Folder with a "…" menu; at most two progress readouts while
+analysing; the read-only promise said once. Package 2B's strings added, its 32 unused keys removed.
+Swift NOT compiled, tests NOT run (Linux). AlbumJourneyTests and LibraryModelTests updated and extended. Python untouched.
+App.swift needs no change. Compile-risk spots and visual checklist: `notes/m15-apple-polish.md` (Package 2 = M15b).
+Open: `LibraryModel` split; `notes/m14a-journey.md` still describes four stations (historic note); answers given during
+an analysis are kept in UserDefaults per album until the album's questions are answered.

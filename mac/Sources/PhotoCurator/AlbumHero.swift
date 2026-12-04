@@ -1,8 +1,9 @@
 import CuratorCore
 import SwiftUI
 
-/// The album's cover on the path's Album station (M12f, M14a): the cover photo with a slow parallax, the name
-/// (renamed in place), dates and numbers, the counters and who took the photos.
+/// The album's cover on the path's Album step (M12f, M14a): the cover photo with a slow parallax, the name
+/// (renamed in place), dates and numbers, the counters and who took the photos. M15b (S1): compact (200 pt), so the
+/// export choice below it is above the fold.
 struct AlbumHero: View {
     @EnvironmentObject var library: LibraryModel
     @State private var editing = false
@@ -34,16 +35,16 @@ struct AlbumHero: View {
                     LinearGradient(colors: aiGradientColors.map { $0.opacity(0.55) }, startPoint: .topLeading, endPoint: .bottomTrailing)
                 }
             }
-            .frame(height: 360).frame(maxWidth: .infinity)
+            .frame(height: AlbumHero.height).frame(maxWidth: .infinity)
             .overlay {
                 LinearGradient(stops: [.init(color: .clear, location: 0.35), .init(color: .black.opacity(0.72), location: 1)],
                                startPoint: .top, endPoint: .bottom)
             }
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: Space.s) {
                 if editing {
                     TextField(library.tr("albumNamePrompt"), text: $name)
                         .textFieldStyle(.plain)
-                        .scaledFont(42, weight: .bold, relativeTo: .largeTitle)
+                        .scaledFont(32, weight: .bold, relativeTo: .largeTitle)
                         .foregroundStyle(.white)
                         .focused($nameFocused)
                         .onSubmit { commit() }
@@ -51,8 +52,8 @@ struct AlbumHero: View {
                         .onChange(of: nameFocused) { _, f in if !f { commit() } }
                 } else {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        Text(library.albumName).scaledFont(42, weight: .bold, relativeTo: .largeTitle).foregroundStyle(.white)
-                            .lineLimit(2).shadow(color: .black.opacity(0.3), radius: 8)
+                        Text(library.albumName).scaledFont(32, weight: .bold, relativeTo: .largeTitle).foregroundStyle(.white)
+                            .lineLimit(1).shadow(color: .black.opacity(0.3), radius: 8)
                         Button {
                             name = library.albumName; editTrip = library.tripId; editing = true; nameFocused = true
                         } label: { Image(systemName: "pencil").font(.title3.weight(.semibold)) }
@@ -61,17 +62,21 @@ struct AlbumHero: View {
                     }
                 }
                 let subtitle = albumSubtitle(library)
-                Text(subtitle.isEmpty ? facts : subtitle).font(.title3).foregroundStyle(.white.opacity(0.88))
+                Text(subtitle.isEmpty ? facts : subtitle).font(TypeRole.body).foregroundStyle(.white.opacity(0.88))
+                    .lineLimit(1)
                     .contentTransition(.opacity)                // prose: no rolling letters (visual audit F14)
                 if !library.photos.isEmpty { StoryCounters().padding(.top, Space.xs) }
             }
-            .padding(28)
+            .padding(Space.xxxl)
         }
         .clipShape(.rect(cornerRadius: Radius.hero))
         .onChange(of: library.tripId) { _, _ in commit() }      // a half-typed name goes to its own album
         .shadow(color: .black.opacity(0.18), radius: 20, y: 10)
-        .overlay(alignment: .topTrailing) { peopleStack.padding(20) }
+        .overlay(alignment: .topTrailing) { peopleStack.padding(Space.xxl) }
     }
+
+    /// Compact (S1): the cover is a header, not a page.
+    static let height: CGFloat = 200
 
     func commit() {
         if editing { library.renameAlbum(name, trip: editTrip) }

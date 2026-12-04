@@ -1,8 +1,9 @@
 import Foundation
 
 // M12d (UX audit #18, #9), M14c: the one keymap of the review family (single review and Survey), and what
-// VoiceOver says. Pure, so the views, the keys card, the shortcut bar, the coach and the tests agree. The grid has
-// its own key family (see notes/m12b-design-system.md); K and X mean the same in all of them.
+// VoiceOver says. Pure, so the views, the keys card, the shortcut bar and the tests agree. The grid has its own
+// key family (see notes/m12b-design-system.md). M15b (R2): one key family everywhere: K keep, X leave out,
+// F favourite wherever they exist; digits only pick frames in Survey (the grid has no digit keys).
 
 /// A key the review understands, independent of SwiftUI's key types.
 public enum ReviewKey: Hashable, Sendable {
@@ -185,7 +186,8 @@ public enum ReviewKeymap {
         case .survey:
             return [Entry(keys: "1–9", command: .pick, textKey: "barPick"),
                     Entry(keys: "⇧1–9", command: .addKeeper, textKey: "barAdd"),
-                    Entry(keys: "↩", command: .confirm, textKey: "barConfirm"),
+                    // M15b (R5): ↩ is the footer's "Next" (applies the keepers shown, the suggestion when untouched).
+                    Entry(keys: "↩", command: .confirm, textKey: "surveyNext"),
                     Entry(keys: "A", command: .accept, textKey: "barAccept"),
                     Entry(keys: "← →", command: .focusNext, textKey: "barFocus"),
                     Entry(keys: "Z", command: .zoom, textKey: "barZoom"),
@@ -193,12 +195,6 @@ public enum ReviewKeymap {
                     Entry(keys: "?", command: .keys, textKey: "barKeys")]
         }
     }
-
-    /// The first-time coach (shown once): the four keys that matter in Survey.
-    public static let coach: [Entry] = [Entry(keys: "1 – 9", command: .pick, textKey: "coachPick"),
-                                        Entry(keys: "↩", command: .confirm, textKey: "coachConfirm"),
-                                        Entry(keys: "Z", command: .zoom, textKey: "coachZoom"),
-                                        Entry(keys: "← →", command: .focusNext, textKey: "coachFocus")]
 }
 
 // MARK: VoiceOver texts

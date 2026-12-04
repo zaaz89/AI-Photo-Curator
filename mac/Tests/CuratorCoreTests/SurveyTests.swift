@@ -96,6 +96,22 @@ private func moment(_ id: Int, _ frames: [Int], best: Int? = nil, margin: Double
     #expect(s.progress == 0.5)
 }
 
+@Test func nextUntouchedAppliesTheSuggestion() {
+    // M15b (R5): the footer's "Next" is Return: with nothing touched it applies the suggestion, like A.
+    var s = SurveySession(moments: [moment(1, [10, 11, 12], best: 11)])
+    let d = s.confirm(previous: [:], previousKeeper: nil)
+    #expect(d?.keepers == [11] && d?.leftOut == [10, 12] && d?.primary == 11 && d?.accepted == false && s.finished)
+}
+
+@Test func openingAtAMomentKeepsThePageOrder() {
+    // M15b (R1): the Moments page opens Survey at the clicked moment and goes on in the page's order.
+    let page = [moment(4, [1, 2], margin: 0.1), moment(5, [3, 4], margin: 0.01), moment(6, [5, 6, 7], margin: 0.1)]
+    var s = SurveySession(moments: Array(page[1...]), ordered: false)
+    #expect(s.current?.id == 5 && s.position == (1, 2))
+    s.skip()
+    #expect(s.current?.id == 6)
+}
+
 @Test func primaryIsTheRecommendationWhenKeptElseTheFirstKeeper() {
     let m = moment(1, [10, 11, 12], best: 12)
     #expect(SurveyDecision(moment: m, keepers: [11, 12], accepted: false).primary == 12)
@@ -194,8 +210,4 @@ private func moment(_ id: Int, _ frames: [Int], best: Int? = nil, margin: Double
     // Six portrait-free frames in a narrow window that would be tiny: filmstrip too.
     #expect(surveyLayout(ratios: Array(repeating: 1.5, count: 6), width: 700, height: 700, below: 100).filmstrip)
     #expect(surveyLayout(ratios: [], width: 100, height: 100, below: 0).height == 0)
-}
-
-@Test func coachShowsOnce() {
-    #expect(SurveyCoach.shouldShow(seen: false) && !SurveyCoach.shouldShow(seen: true))
 }

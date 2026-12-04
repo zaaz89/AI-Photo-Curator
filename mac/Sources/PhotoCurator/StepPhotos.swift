@@ -109,7 +109,7 @@ struct AddFolderCard: View {
     @State private var targeted = false
 
     var body: some View {
-        Button { choose() } label: {
+        Button { library.chooseFolders() } label: {
             VStack(spacing: 10) {
                 Image(systemName: "folder.badge.plus").font(.system(size: 34, weight: .light)).foregroundStyle(.tint)
                 Text(library.tr("addFolderTitle")).font(.headline)
@@ -129,15 +129,61 @@ struct AddFolderCard: View {
         .disabled(library.job.running)
         .dropDestination(for: URL.self) { urls, _ in library.addFolders(urls); return true } isTargeted: { targeted = $0 }
     }
+}
 
-    func choose() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = true
-        panel.prompt = library.tr("addFolders")
-        panel.message = library.tr("chooseFoldersMessage")
-        if panel.runModal() == .OK { library.addFolders(panel.urls) }
+// MARK: clock questions on the path (M15b, A6)
+
+/// The camera clocks to check, in a sheet over the album's path: when only clock questions are left, "Answer 1
+/// question" opens this instead of a page outside the path. Done counts the clocks as checked and the path goes
+/// on; Not Now closes it and the question stays.
+struct ClocksSheet: View {
+    @EnvironmentObject var library: LibraryModel
+    @State private var clocks: [DeviceClock] = []
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.xl) {
+            SectionTitle(title: library.tr("clocksSheetTitle"), detail: library.tr("clockLanesLead"))
+            ScrollView {
+                if !loaded {
+                    ProgressView().frame(maxWidth: .infinity, minHeight: 120)
+                } else if clocks.count < 2 {
+                    Label(library.tr("clocksOneText"), systemImage: "checkmark.circle.fill")
+                        .font(.title3).foregroundStyle(.secondary)
+                        .padding(Space.xxl).frame(maxWidth: .infinity, alignment: .leading).card()
+                } else {
+                    ClockLanes(clocks: clocks, reload: load)
+                }
+            }
+            HStack(spacing: Space.l) {
+                Spacer()
+                Button(library.tr("clocksSheetLater")) { library.clocksSheet = false }
+                    .keyboardShortcut(.cancelAction)
+                // Return aligns the first suggested clock (ClockLanes); Done takes Return only when none is left.
+                if waiting {
+                    Button(library.tr("done")) { library.clocksAnswered() }
+                        .buttonStyle(.borderedProminent)
+                        .help(library.tr("clocksSheetDoneHelp"))
+                } else {
+                    Button(library.tr("done")) { library.clocksAnswered() }
+                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut(.defaultAction)
+                        .help(library.tr("clocksSheetDoneHelp"))
+                }
+            }
+        }
+        .padding(Space.xxxl)
+        .frame(minWidth: 880, idealWidth: 980, minHeight: 360, idealHeight: 520)
+        .task(id: library.tripId) { await load() }
+    }
+
+    /// A suggested shift waits for Align or No.
+    var waiting: Bool { clocks.contains { $0.pending && $0.suggestedS != nil && $0.status != "reference" } }
+
+    func load() async {
+        guard let t = library.tripId else { return }
+        clocks = (try? await library.api.clocks(trip: t)) ?? []
+        loaded = true
     }
 }
 

@@ -60,9 +60,109 @@ at the same time); make it published in package 2.
 9. Slovenian UI: read the Album, Questions and Export pages once for tone; no "izbral si".
 10. Reduce Motion on: everything cross-fades, nothing scales or bounces.
 
+## Package 2 = M15b, journey part (2A)
+
+Same branch. The moment UI consolidation (Survey only, one key family) is the parallel part 2B and has its own notes.
+
+What changed (audit ids from `notes/m15-audit/flows.md`):
+- **3 steps, not 4 (F3).** `JourneyStation` is `analysis = 1, decisions, album` (⌘1 … ⌘3 follow by themselves in
+  App.swift). The old Photos station is the adding state of Analysis: `PhotosStation` shows while the album has no
+  folder or was never started, then the stage. The analysis starts by itself 2 s after the last folder arrived
+  (`LibraryModel.scheduleAutoStart`; every add restarts the wait; nothing starts without folders; Start still starts
+  at once; Stop stays on the stage). Adding a folder while the album's analysis runs stops it and starts a new pass
+  when the job has ended (`pendingRestart`), instead of the old 409 error banner. After the start, the album's
+  folders are in a sheet (Folders in the primary bar on the Analysis step).
+- **⌘N asks for folders first (F2).** `newAlbum()` opens the folder panel as a sheet (`NSOpenPanel.beginSheetModal`,
+  async) and calls `newAlbum(with:)` only on OK; Cancel makes nothing. The menu still calls `newAlbum()`, so App.swift
+  needed no change. All folder panels (add folders, export destination) go through `pickFolders` (sheet when the main
+  window is on screen and has no sheet, else `runModal`).
+- **No disabled primary while analysing (A5).** The engine builds moments per settled day (`build_groups(day=…)`)
+  and the stream says which photos are settled (`SortStream.isSettled`), so the questions of settled days are known
+  during the analysis. `JourneyInput.earlyQuestions` → primary "Answer N questions" for those; otherwise
+  `JourneyAction.wait` hides the button (`isWaiting`) and the bar only says what happens. Answers given during the
+  analysis are remembered per album (`questions.answered.<album>` in UserDefaults) and not asked again after it; the
+  album's questions are marked answered only by the review after the analysis (as before). Pure part tested:
+  `earlyQuestions(moments:singles:isSettled:…)`.
+- **Clock questions stay on the path (A6).** "Answer 1 question" with only clocks left, the clocks row on Questions
+  and the end of a question review with clocks left open `ClocksSheet` (StepPhotos.swift) over the window. Done marks
+  `times` (and `duplicates` when the clocks were the last question) and returns to the path; Not Now leaves the
+  question. `unsureClocks` counts 0 once `times` is marked.
+- **`questionReview` is `@Published`.**
+- **Export state in the model (E1, S1, E2).** `exportChoice` per album, the plan (`exportPlan`, stamped with album,
+  choice and a photos revision), cancel and the result (`ExportResult` per album) live in `LibraryModel`;
+  `exporting` comes from the engine job (kind export, this album). The Album step is compact hero (200 pt) → export
+  choice → days; no thumbnail preview, the size line stays. After the export: one celebration (plays once per folder,
+  then its end state), primary Open Folder, and a "…" menu with Export Again…, Open Google Photos (for that kind) and
+  Clear Working Data…. The Done card, "Exported and verified", the after-export paragraph and the bar hint are gone.
+- **Progress readouts (A3).** While analysing: the stage header and the sidebar ring only. The rail shows the step
+  number (no ring); the bar shows no percentage (`AlbumJourney.barStatus`); the window subtitle is the album's dates
+  and places (`albumSubtitle`), never the status. The export card is the only export progress besides the sidebar.
+- **Copy.** "Your originals are only read, never changed." once: the empty state and the Analysis step while the
+  album has no folder. Removed from the folder panel message, the start hint, the export panel, the celebration, the
+  cancelled-export text and the export lead. Package 2B's keys added (`surveyNext`, `momentOpenHint`,
+  `momentListKeys`); the 32 keys 2B no longer uses removed after a grep. Sidebar snapshot cache key bumped to v2
+  (new `JourneyInput` fields; old caches are ignored, not misread).
+
+**Not compiled** (Linux). Compile-risk spots, most likely first:
+1. `await panel.beginSheetModal(for: window)` in `LibraryModel.pickFolders` (the async import of
+   `beginSheetModalForWindow:completionHandler:`). Fallback if it does not compile: `withCheckedContinuation` around
+   the completion-handler form, or `runModal()`.
+2. `Menu { … }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(.glass)` (the "…" menu in `JourneyPrimaryBar`).
+3. Labelled tuple arrays `[(id: Int, frames: [Int])]` passed to `earlyQuestions` (LibraryModel, AlbumJourneyTests).
+4. `if questionReview && finished, let asked {` (shorthand optional binding after a boolean) in `reviewClosed`.
+5. Bindings through a computed get/set property: `$library.exportChoice.bestCount` / `.folders` / `.template`
+   (StepExport) and `library.exportChoice.kind = k`.
+6. `case .analysis: if adding { PhotosStation() } else { SortingStage() }` inside a `@ViewBuilder` switch.
+7. `case .answer where input.analysing:` (enum case with an associated value matched without binding, plus `where`).
+8. `ExportCelebration` gained a `detail:` parameter (only call site: StepExport).
+9. `LibraryModelTests.automaticStartWaitsAndNeverStartsWithoutFolders` sleeps 2.3 s (real timer).
+
+### Visual checklist, package 2A (test-10, background channel only, no synthetic input)
+1. ⌘N (or sidebar + New Album): the folder panel slides down as a sheet on the window; Cancel leaves no album behind.
+   OK with test-10 makes the album; the rail shows 1 Analysis · 2 Questions · 3 Album.
+2. Right after the folder: chips, bar "Analysis starts in a moment" with Start; about 2 s later the stage takes over
+   by itself. Adding a second folder within 2 s restarts the wait (one analysis, not two).
+3. While analysing: no button in the bar (no disabled "Continue"), the bar says "Analysis is running" without a
+   percentage; the rail circle 1 shows "1", not a ring; window subtitle = dates and places. On a larger album, once a
+   day with an unclear moment settles: "N questions ready to answer" and an Answer button; answering does not end
+   the analysis and the same photos are not asked again at the end.
+4. Folders button (Analysis step, after the start) opens the folder sheet; × removes a folder with the confirmation.
+5. Only clock questions left: "Answer 1 question" opens the clocks sheet over the path (rail and bar stay behind it);
+   Done returns to the path and the question is gone; Not Now keeps it.
+6. Album step: compact cover, the three export choices right under it, then the days; one line "N photos will be
+   copied · size"; no thumbnail grid. Choose "Best", go to All Photos and back: the choice is still Best and the
+   primary says the same number.
+7. Export: leave the Album step during the copy and come back: the progress card is there; Cancel works. When done:
+   one celebration (once; going away and back shows it still), primary Open Folder, "…" menu with Export Again… and
+   Clear Working Data…; no second "Exported" text anywhere.
+8. Slovenian: Analiza · Vprašanja · Album; "Že zdaj lahko odgovoriš na 3 vprašanja"; folder panel "Ustvari album".
+9. Reduce Motion: the switch from the folders to the stage and the bar's button appearing are cross-fades.
+
+## Package 2 = M15b, moment part (2B)
+- One moment UI: the Moments page is a list (strip of frames, status pill); click or Return opens Compare at that
+  moment. In-page deciding (MomentsPanel, FrameColumn, ToggleGrid) and the Quick Review FaceComparison side panel
+  are gone; Quick Review decides single photos, with a small "Compare C" button on frames of a moment.
+- One key family: grid 0-3 focus keys removed (focus override stays in the Inspector); K / X / F mean the same
+  everywhere, digits only pick frames in Compare.
+- Help: Survey coach and the keyboard toolbar buttons removed; ShortcutBar stays; keys card on "?".
+- Compare footer: Skip and Next ↩ (applies the current keepers, the suggestion when untouched); A and ⌫ keys only.
+- App: SidebarCommands + InspectorCommands; the Classic web window scene is removed (ClassicWebView.swift unused).
+- Review fix: a second Export press while the folder panel is open can no longer start two exports.
+- Early answers are dropped when new folders arrive (they point at moments of the old analysis).
+Known open edges (rare): a folder added to a non-open album during its analysis does not restart it; "Not Now" on
+the clocks sheet after a full review leaves clocks unmarked; the export celebration plays once per folder.
+
+### Visual checklist, package 2B
+1. Moments page: rows with frame strips and a status; ↑/↓ moves, Return or click opens Compare at that moment.
+2. Compare: only Skip and Next ↩ in the footer; no coach on first open; "?" shows the keys card; Tab moves focus.
+3. Quick Review on a moment frame: no side panel; "Compare C" opens Compare.
+4. Grid: 1/2/3 do nothing; K / X / F work as before. View menu: Sidebar ⌃⌘S and Inspector toggle exist.
+
 ## Next packages (owner decides order)
 
-**Package 2, core flow simplification (recommended next):**
+**Package 2: done above (M15b).** Remaining from it: LibraryModel split (JourneyController, ExportState).
+
+**Package 2 original list:**
 - One moment UI: Survey (Compare) is the only place to decide a moment; the Moments page becomes a list that opens it;
   one key family (remove the grid's 1/2/3 focus keys; F stays Favorite).
 - 3 steps instead of 4: Photos folds into Analysis; analysis auto-starts ~2 s after the last folder; ⌘N opens the
@@ -70,7 +170,8 @@ at the same time); make it published in package 2.
 - Questions open per settled day during analysis (no disabled Continue for minutes).
 - Clock questions stay on the path (sheet or People page with Done back to the path; fixes a dead end).
 - Export choice and progress move into the model (survive navigation); choice above the fold; one completion signal.
-- `questionReview` published; `LibraryModel` split (`JourneyController`, `ExportState`).
+- `questionReview` published; `LibraryModel` split (`JourneyController`, `ExportState`). (2A did all of these except
+  the split: the export and question state are grouped in their own MARK sections, ready to move.)
 
 **Package 3, signature motion and native chrome:**
 - Tile → Quick Review spatial zoom (`matchedGeometryEffect` with a source id and a removal flag after arrival),

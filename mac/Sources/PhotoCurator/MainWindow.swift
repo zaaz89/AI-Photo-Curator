@@ -54,6 +54,8 @@ struct MainWindow: View {
                     .motionAnimation(.arrive, value: library.errorBanner)
                 }
                 .sheet(isPresented: $newEvent) { NewEventSheet() }
+                // A6: the clock questions open over the path (never on a page without the rail and the primary).
+                .sheet(isPresented: $library.clocksSheet) { ClocksSheet() }
                 .quickLookPreview($library.quickLookURL, in: library.quickLookItems)
         }
         // Under the quick review nothing else takes keys or clicks (a hidden page would act on its own photos).
@@ -169,8 +171,10 @@ struct MainWindow: View {
         if library.trips.isEmpty { return "" }
         switch library.destination {
         case .journey:
-            let j = library.journey
-            return String(format: library.tr("journeyStationOf"), library.shownStation.number) + " · " + j.status(library.lang)
+            // A3: the album's facts (dates, places), never a second status or progress readout.
+            let facts = albumSubtitle(library)
+            if !facts.isEmpty { return facts }
+            return library.photos.isEmpty ? "" : Strings.photos(library.photos.count, library.lang)
         case .settings: return library.tr("settingsSubtitle")
         case .moments, .chapters, .people: return library.albumName
         default:
@@ -374,7 +378,8 @@ struct ProgressRing: View {
     }
 }
 
-/// No album yet: one big New Album and a drop zone for folders (they become the new album's folders).
+/// No album yet: one big New Album (it asks for the folders first, F2) and a drop zone for folders (they become the
+/// new album's folders). The one place, with the first folder panel, that says the originals are only read.
 struct EmptyAlbums: View {
     @EnvironmentObject var library: LibraryModel
     @State private var targeted = false

@@ -52,15 +52,34 @@ private func near(_ a: ZoomPoint, _ x: Double, _ y: Double) -> Bool { abs(a.x - 
     #expect(ReviewKeymap.digit(forKeyCode: 29) == nil)            // 0 is no frame
 }
 
-@Test func barAndCoachUseTheKeymap() {
+@Test func barUsesTheKeymap() {
     for ctx in ReviewContext.allCases {
         for e in ReviewKeymap.bar(ctx) {
             #expect(Strings.table[e.textKey] != nil, "missing string \(e.textKey)")
             #expect(ReviewKeymap.entries(ctx).contains { $0.command == e.command }, "bar key \(e.textKey) not on the card")
         }
     }
-    #expect(ReviewKeymap.coach.map(\.command) == [.pick, .confirm, .zoom, .focusNext])
-    for e in ReviewKeymap.coach { #expect(Strings.table[e.textKey] != nil) }
+    // M15b (R5): the footer has only Skip and Next; A and ⌫ are keys only, so the bar must still show them.
+    let survey = ReviewKeymap.bar(.survey)
+    #expect(survey.contains { $0.command == .accept && $0.keys == "A" })
+    #expect(survey.contains { $0.command == .back && $0.keys == "⌫" })
+    #expect(survey.first { $0.command == .confirm }?.textKey == "surveyNext")
+}
+
+@Test func oneKeyFamily() {
+    // M15b (R2): K keeps, X leaves out, F favourites in the grid, the single review and Survey.
+    let family: [(String, GridKeyAction, ReviewCommand)] = [("k", .keep, .keep), ("x", .leaveOut, .leaveOut), ("f", .favourite, .favourite)]
+    for (key, grid, cmd) in family {
+        #expect(gridKeyAction(key) == grid)
+        #expect(ReviewKeymap.command(for: .character(key), in: .single) == cmd)
+        #expect(ReviewKeymap.command(for: .character(key), in: .survey) == cmd)
+    }
+    // Digits only pick frames in Survey: the grid and the single review give them no meaning.
+    for d in ["0", "1", "2", "3"] {
+        #expect(gridKeyAction(d) == nil)
+        #expect(ReviewKeymap.action(for: .character(d), in: .single) == nil)
+    }
+    #expect(ReviewKeymap.action(for: .character("2"), in: .survey) == .pick(2))
 }
 
 @Test func keysCardListsEveryCommandOfItsContext() {

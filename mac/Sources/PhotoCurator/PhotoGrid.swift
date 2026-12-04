@@ -86,11 +86,8 @@ struct PhotoGrid: View {
             if library.quickLookURL != nil { library.quickLookURL = nil } else { library.clearSelection() }
             return .handled
         }
-        .onKeyPress(characters: CharacterSet(charactersIn: "0123"), phases: .down) { press in
-            guard press.modifiers.isEmpty else { return .ignored }
-            library.setFocus(["1": "sharp", "2": "soft", "3": "blurry"][press.characters])
-            return .handled
-        }
+        // M15b (R2): no digit keys in the grid (digits pick frames in Survey); the focus override is in the
+        // Inspector, under Advanced.
     }
 
     /// One tile. The tile itself gets plain values only (no `LibraryModel`), so it is re-evaluated when its own

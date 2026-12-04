@@ -1,11 +1,11 @@
 import Foundation
 
-// MARK: M14a "one album, one path"
+// MARK: M14a "one album, one path" (M15b: three steps)
 
-/// The four stations of an album, in order. The app derives where an album is from its data
-/// (`AlbumJourney`); the owner never has to know the engine's phases.
+/// The three steps of an album, in order (M15b, F3: the old Photos step is the empty and adding state of Analysis).
+/// The app derives where an album is from its data (`AlbumJourney`); the owner never has to know the engine's phases.
 public enum JourneyStation: Int, CaseIterable, Identifiable, Hashable, Comparable, Codable, Sendable {
-    case photos = 1, analysis, decisions, album
+    case analysis = 1, decisions, album
 
     public var id: Int { rawValue }
     public var number: Int { rawValue }
@@ -13,24 +13,22 @@ public enum JourneyStation: Int, CaseIterable, Identifiable, Hashable, Comparabl
 
     public var symbol: String {
         switch self {
-        case .photos: "photo.on.rectangle.angled"
         case .analysis: "sparkles"
         case .decisions: "questionmark.bubble"
         case .album: "book.closed"
         }
     }
 
-    /// The station's short name for the rail and the menu ("Photos", "Sorting", "Questions", "Album").
+    /// The step's short name for the rail and the menu ("Analysis", "Questions", "Album").
     public func title(_ lang: Lang) -> String {
         switch self {
-        case .photos: Strings.text("stationPhotos", lang)
         case .analysis: Strings.text("stationSorting", lang)
         case .decisions: Strings.text("stationQuestions", lang)
         case .album: Strings.text("stationAlbum", lang)
         }
     }
 
-    /// ⌘ + this digit opens the station (⌘1 … ⌘4).
+    /// ⌘ + this digit opens the step (⌘1 … ⌘3).
     public var menuDigit: Int { rawValue }
 }
 
@@ -41,8 +39,10 @@ public struct JourneyInput: Equatable, Codable, Sendable {
     public var folders: Int
     /// Photos and videos read so far.
     public var photos: Int
-    /// The owner pressed Start once (or the album was analysed before M14).
+    /// The owner pressed Start once, the automatic start ran (M15b) or the album was analysed before M14.
     public var started: Bool
+    /// M15b (F3): folders were just added and the analysis starts by itself in a moment.
+    public var startsSoon: Bool
     /// The analysis of this album runs now.
     public var analysing: Bool
     /// The last analysis of this album stopped with an error.
@@ -58,6 +58,8 @@ public struct JourneyInput: Equatable, Codable, Sendable {
     public var haveALook: Int
     /// Camera clocks with a suggested shift nobody confirmed.
     public var unsureClocks: Int
+    /// M15b (A5): questions of the days already analysed that can be answered while the analysis still runs.
+    public var earlyQuestions: Int
     /// The owner went through the questions or accepted the rest.
     public var decisionsDone: Bool
     /// Photos the export would copy.
@@ -68,11 +70,13 @@ public struct JourneyInput: Equatable, Codable, Sendable {
     /// The album was exported and verified at least once.
     public var exported: Bool
 
-    public init(folders: Int = 0, photos: Int = 0, started: Bool = false, analysing: Bool = false,
-                analysisFailed: Bool = false, progress: Double = 0, daysTotal: Int = 0, daysSettled: Int = 0,
-                openMoments: Int = 0, haveALook: Int = 0, unsureClocks: Int = 0, decisionsDone: Bool = false,
-                inAlbum: Int = 0, exporting: Bool = false, exportProgress: Double = 0, exported: Bool = false) {
-        self.folders = folders; self.photos = photos; self.started = started; self.analysing = analysing
+    public init(folders: Int = 0, photos: Int = 0, started: Bool = false, startsSoon: Bool = false,
+                analysing: Bool = false, analysisFailed: Bool = false, progress: Double = 0, daysTotal: Int = 0,
+                daysSettled: Int = 0, openMoments: Int = 0, haveALook: Int = 0, unsureClocks: Int = 0,
+                earlyQuestions: Int = 0, decisionsDone: Bool = false, inAlbum: Int = 0, exporting: Bool = false,
+                exportProgress: Double = 0, exported: Bool = false) {
+        self.folders = folders; self.photos = photos; self.started = started; self.startsSoon = startsSoon
+        self.analysing = analysing; self.earlyQuestions = earlyQuestions
         self.analysisFailed = analysisFailed; self.progress = progress; self.daysTotal = daysTotal
         self.daysSettled = daysSettled; self.openMoments = openMoments; self.haveALook = haveALook
         self.unsureClocks = unsureClocks; self.decisionsDone = decisionsDone; self.inAlbum = inAlbum
@@ -86,17 +90,17 @@ public enum JourneyAction: Equatable, Sendable {
     case addFolders
     /// Folders are there; nothing analysed yet.
     case start
-    /// The analysis runs: the button waits (disabled) and says why.
+    /// The analysis runs and nothing can be answered yet: no button, only the status (M15b, A5).
     case wait
     /// The analysis was stopped, or new photos wait to be sorted.
     case resume
     /// The analysis stopped with a problem.
     case retry
-    /// N questions for the owner.
+    /// N questions for the owner (while the analysis runs: the questions of the days already analysed).
     case answer(Int)
     /// Export N photos.
     case export(Int)
-    /// The export runs (disabled).
+    /// The export runs: no button, only the status.
     case exporting
     /// Exported: open the folder.
     case openFolder
@@ -108,19 +112,28 @@ public enum JourneyAction: Equatable, Sendable {
         default: true
         }
     }
+
+    /// Something runs and the owner has nothing to press: the primary button is hidden, not disabled (A5).
+    public var isWaiting: Bool {
+        switch self {
+        case .wait, .exporting: true
+        default: false
+        }
+    }
 }
 
 /// Where an album is on its path and what the one next thing is. Pure: derived from `JourneyInput` only.
 ///
 /// | Condition (first match)                         | Station    | Action          |
 /// |-------------------------------------------------|------------|-----------------|
-/// | no folder                                       | photos     | addFolders      |
-/// | folders, never started                          | photos     | start           |
-/// | analysis runs                                   | analysis   | wait (disabled) |
+/// | no folder                                       | analysis   | addFolders      |
+/// | folders, never started (starts by itself soon)  | analysis   | start           |
+/// | analysis runs, analysed days have questions     | analysis   | answer(early)   |
+/// | analysis runs                                   | analysis   | wait (hidden)   |
 /// | last analysis failed                            | analysis   | retry           |
 /// | days not all sorted                             | analysis   | resume          |
 /// | questions > 0, not answered, not exported       | decisions  | answer(n)       |
-/// | export runs                                     | album      | exporting       |
+/// | export runs                                     | album      | exporting (hidden) |
 /// | exported                                        | album      | openFolder      |
 /// | otherwise                                       | album      | export(inAlbum) |
 public struct AlbumJourney: Equatable, Sendable {
@@ -146,9 +159,9 @@ public struct AlbumJourney: Equatable, Sendable {
     public var action: JourneyAction { state.action }
 
     private var state: (station: JourneyStation, action: JourneyAction) {
-        if input.folders == 0 { return (.photos, .addFolders) }
-        if !input.started { return (.photos, .start) }
-        if input.analysing { return (.analysis, .wait) }
+        if input.folders == 0 { return (.analysis, .addFolders) }
+        if !input.started { return (.analysis, .start) }
+        if input.analysing { return (.analysis, input.earlyQuestions > 0 ? .answer(input.earlyQuestions) : .wait) }
         if input.analysisFailed { return (.analysis, .retry) }
         if !analysisSettled { return (.analysis, .resume) }
         if questions > 0 { return (.decisions, .answer(questions)) }
@@ -197,16 +210,14 @@ public struct AlbumJourney: Equatable, Sendable {
 
     // MARK: words
 
-    /// One line for the sidebar: where the album is, in the owner's words.
+    /// One line for the sidebar: where the album is, in the owner's words. While the analysis runs it says how
+    /// far it is, also when questions of the analysed days can already be answered.
     public func status(_ lang: Lang) -> String {
+        if input.analysing && input.folders > 0 && input.started { return analysingStatus(lang) }
         switch action {
         case .addFolders: return Strings.text("journeyNoPhotos", lang)
-        case .start: return Strings.text("journeyReady", lang)
-        case .wait:
-            if input.daysTotal > 0 {
-                return String(format: Strings.text("journeyAnalysingDay", lang), workingDay, input.daysTotal)
-            }
-            return String(format: Strings.text("journeyAnalysingPercent", lang), Int((input.progress * 100).rounded()))
+        case .start: return Strings.text(input.startsSoon ? "journeyStartsSoon" : "journeyReady", lang)
+        case .wait: return analysingStatus(lang)
         case .resume:
             if input.daysTotal > 0 && input.daysSettled > 0 {
                 return String(format: Strings.text("journeyPausedDays", lang), min(input.daysSettled, input.daysTotal), input.daysTotal)
@@ -219,6 +230,26 @@ public struct AlbumJourney: Equatable, Sendable {
             return String(format: Strings.text("journeyExporting", lang), Int((input.exportProgress * 100).rounded()))
         case .openFolder: return Strings.text("journeyExported", lang)
         }
+    }
+
+    private func analysingStatus(_ lang: Lang) -> String {
+        if input.daysTotal > 0 {
+            return String(format: Strings.text("journeyAnalysingDay", lang), workingDay, input.daysTotal)
+        }
+        return String(format: Strings.text("journeyAnalysingPercent", lang), Int((input.progress * 100).rounded()))
+    }
+
+    /// The primary bar's line next to the button (M15b, A3): never a second progress readout. While the analysis
+    /// runs the stage shows the progress, so the bar says what can be done; the export card shows its own progress.
+    public func barStatus(_ lang: Lang) -> String {
+        if input.analysing && input.folders > 0 && input.started {
+            if case .answer(let n) = action {
+                return String(format: Strings.text("journeyEarlyQuestions", lang), Strings.count(n, .question, lang))
+            }
+            return Strings.text("journeyAnalysingBar", lang)
+        }
+        if action == .exporting { return Strings.text("journeyExportingBar", lang) }
+        return status(lang)
     }
 
     /// The primary button's label ("Answer 6 questions", "Export 187 photos").
@@ -236,10 +267,12 @@ public struct AlbumJourney: Equatable, Sendable {
         }
     }
 
-    /// Why the primary button waits (shown next to it and read by VoiceOver); nil when it does not.
+    /// Why there is no button, or why it is disabled (shown under the bar's status and read by VoiceOver); nil
+    /// when the button simply works.
     public func waitReason(_ lang: Lang) -> String? {
         switch action {
         case .wait: return Strings.text("journeyWaitReason", lang)
+        case .answer where input.analysing: return Strings.text("journeyEarlyHint", lang)
         case .exporting: return Strings.text("journeyExportWaitReason", lang)
         case .export(let n) where n == 0: return Strings.text("journeyEmptyAlbumReason", lang)
         default: return nil
@@ -266,8 +299,27 @@ public func questionsEstimate(moments: Int, look: Int, clocks: Int) -> Double {
     Double(max(0, moments)) * 20 + Double(max(0, look)) * 6 + Double(max(0, clocks)) * 20
 }
 
-/// The stations whose completion moment should play when the album moves from `old` to `new`: each station
-/// passed on the way (a jump from Sorting straight to Album also completes Questions). Nothing when going back.
+/// M15b (A5): the questions that can be answered while the analysis still runs. A moment counts once every frame
+/// of it is on a settled day (its final frames are known); a single photo once its day is settled. Questions the
+/// owner already went through in an earlier review are not asked again.
+public struct EarlyQuestions: Equatable, Sendable {
+    /// Moment ids, in the given order.
+    public var moments: [Int]
+    /// Photo ids, in the given order.
+    public var singles: [Int]
+    public init(moments: [Int] = [], singles: [Int] = []) { self.moments = moments; self.singles = singles }
+    public var count: Int { moments.count + singles.count }
+}
+
+public func earlyQuestions(moments: [(id: Int, frames: [Int])], singles: [Int], isSettled: (Int) -> Bool,
+                           answeredMoments: Set<Int>, answeredPhotos: Set<Int>) -> EarlyQuestions {
+    let m = moments.filter { !answeredMoments.contains($0.id) && !$0.frames.isEmpty && $0.frames.allSatisfy(isSettled) }
+    let s = singles.filter { !answeredPhotos.contains($0) && isSettled($0) }
+    return EarlyQuestions(moments: m.map { $0.id }, singles: s)
+}
+
+/// The steps whose completion moment should play when the album moves from `old` to `new`: each step passed on
+/// the way (a jump from Analysis straight to Album also completes Questions). Nothing when going back.
 public func completedStations(from old: JourneyStation, to new: JourneyStation) -> [JourneyStation] {
     guard new > old else { return [] }
     return JourneyStation.allCases.filter { $0 >= old && $0 < new }
