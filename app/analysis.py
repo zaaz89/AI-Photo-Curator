@@ -17,7 +17,7 @@ from __future__ import annotations
 import time
 from typing import Callable, Optional
 
-from app.duplicates.groups import build_groups, compute_features, refresh_keepers
+from app.duplicates.groups import build_groups, refresh_keepers
 from app.importers.local_importer import index_collection
 from app.timeline.clock_sync import sync_clocks
 
@@ -78,12 +78,26 @@ def analyze_collection(conn, progress: Optional[Callable] = None,
                        cancelled: Callable[[], bool] = lambda: False,
                        overall: Optional[Callable[[float], None]] = None,
                        report: Optional[Callable[[dict], None]] = None) -> dict:
+    """The per-day pipeline with one worker pool for the whole run (M15)."""
+    from app.duplicates import visual
+    from app.quality.scoring import shared_pool
+    try:
+        with shared_pool():
+            return _analyze_collection(conn, progress, cancelled, overall, report)
+    finally:
+        visual.PRIMED.clear()
+
+
+def _analyze_collection(conn, progress: Optional[Callable] = None,
+                        cancelled: Callable[[], bool] = lambda: False,
+                        overall: Optional[Callable[[float], None]] = None,
+                        report: Optional[Callable[[dict], None]] = None) -> dict:
     """The per-day pipeline. `overall(fraction)` (optional) reports the share of days done (0-1); `report(state)`
     (optional, M14c) the phase plan's state after every step (`app/analysis_progress.py`)."""
     from app import analysis_events as ev
     from app.analysis_progress import PhasePlan
-    from app.quality.faces import compute_faces, compute_videos
-    from app.quality.scoring import compute_quality
+    from app.quality.faces import compute_helper_faces, compute_videos
+    from app.quality.pixels import compute_pixels
     from app.timeline.event_detector import asset_days
     res: dict = {}
     timings: dict = {}
@@ -103,13 +117,15 @@ def analyze_collection(conn, progress: Optional[Callable] = None,
     ev.emit_read(conn, plan)
     day_of = asset_days(conn)
     done = ev.settled_days(conn)
-    stage_time = {k: 0.0 for k in ('features', 'quality', 'faces', 'videos', 'moments')}
+    stage_time = {k: 0.0 for k in ('faces', 'pixels', 'videos', 'moments')}
     timings['per_day'] = stage_time
     totals = {'features_computed': 0, 'quality': {}, 'faces': {}, 'videos': {}, 'duplicate_groups': {}}
     days = {'total': len(plan), 'settled': 0, 'already_settled': 0, 'first_settled_s': None}
     res['days'] = days
     started = time.time()
+    from app.duplicates import visual
     for i, (day, assets) in enumerate(plan):
+        visual.PRIMED.clear()                   # ORB keypoints of one day at a time
         if cancelled():
             break
         shas = {a['sha256'] for a in assets if a['sha256']}
@@ -120,16 +136,16 @@ def analyze_collection(conn, progress: Optional[Callable] = None,
         def p(msg, a, n, _i=i):
             if progress:
                 progress(f'Day {_i + 1} of {len(plan)}: {msg}', a, n)
+        # M15: the helper first, then one decode per photo for everything else (signature, focus and ranking,
+        # subject sharpness, ORB for the moments); see app/quality/pixels.py.
         t = time.time()
-        nf = compute_features(conn, p, cancelled, shas=shas)
-        stage_time['features'] += time.time() - t
-        totals['features_computed'] += nf
-        t = time.time()
-        q = compute_quality(conn, p, cancelled, shas=shas)
-        stage_time['quality'] += time.time() - t
-        t = time.time()
-        f = compute_faces(conn, p, cancelled, shas=shas)
+        f = compute_helper_faces(conn, p, cancelled, shas=shas)
         stage_time['faces'] += time.time() - t
+        t = time.time()
+        px = compute_pixels(conn, p, cancelled, shas=shas, prime_orb=True)
+        stage_time['pixels'] += time.time() - t
+        nf, q = px['features_computed'], px['quality']
+        f['subject'] = px['subject']
         t = time.time()
         v = compute_videos(conn, p, cancelled, shas=shas)
         stage_time['videos'] += time.time() - t
@@ -192,18 +208,24 @@ def analyze_collection_all_at_once(conn, progress: Optional[Callable] = None,
     res['timings_s'] = timings
     if not _prepare(conn, progress, cancelled, res, timings):
         return res
-    if progress:
-        progress('Visual signatures', 0, 0)
+    from app.duplicates import visual
+    from app.quality.faces import compute_helper_faces, compute_videos
+    from app.quality.pixels import compute_pixels
+    from app.quality.scoring import shared_pool
     t = time.time()
-    res['features_computed'] = compute_features(conn, progress, cancelled)
-    timings['features'] = round(time.time() - t, 3)
-    from app.quality.faces import compute_faces, compute_videos
-    from app.quality.scoring import compute_quality
-    for key, fn in (('quality', compute_quality), ('faces', compute_faces), ('videos', compute_videos)):
-        t = time.time()
-        res[key] = fn(conn, progress, cancelled)
-        timings[key] = round(time.time() - t, 3)
+    res['faces'] = compute_helper_faces(conn, progress, cancelled)
+    timings['faces'] = round(time.time() - t, 3)
+    t = time.time()
+    with shared_pool():
+        px = compute_pixels(conn, progress, cancelled, prime_orb=True)
+    timings['pixels'] = round(time.time() - t, 3)
+    res['features_computed'], res['quality'] = px['features_computed'], px['quality']
+    res['faces']['subject'] = px['subject']
+    t = time.time()
+    res['videos'] = compute_videos(conn, progress, cancelled)
+    timings['videos'] = round(time.time() - t, 3)
     t = time.time()
     res['duplicate_groups'] = build_groups(conn, progress, cancelled)
     timings['moments'] = round(time.time() - t, 3)
+    visual.PRIMED.clear()
     return res

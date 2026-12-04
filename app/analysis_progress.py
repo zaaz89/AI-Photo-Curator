@@ -25,10 +25,10 @@ SPAN = {'reading': (0.0, 0.20), 'clocks': (0.20, 0.25), 'places': (0.25, 0.30), 
         'finishing': (0.97, 1.0)}
 # Message keyword (lower case) -> (step, start, end) as parts of one day.
 DAY_STEPS = (
-    ('visual signatures', 'similar', 0.0, 0.2),
-    ('focus and ranking', 'focus', 0.2, 0.45),
-    ('subject sharpness', 'faces', 0.45, 0.55),
-    ('faces', 'faces', 0.55, 0.8),
+    ('faces', 'faces', 0.0, 0.3),               # M15: the helper first, then one decode per photo
+    ('focus and ranking', 'focus', 0.3, 0.8),
+    ('visual signatures', 'similar', 0.3, 0.8),
+    ('subject sharpness', 'focus', 0.3, 0.8),
     ('videos', 'videos', 0.8, 0.9),
     ('near duplicates', 'moments', 0.9, 1.0),
     ('moments', 'moments', 0.9, 1.0),

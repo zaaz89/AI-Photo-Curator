@@ -181,16 +181,25 @@ public struct SourceReadState: Decodable, Hashable, Sendable {
     public let done: Int
     public let total: Int
     public let reason: String?
-    public init(state: String, done: Int = 0, total: Int = 0, reason: String? = nil) {
+    /// M15 fix, with `reason`: icloud_only -> how many files; unsupported -> the file types found; failed -> detail.
+    public let count: Int?
+    public let types: [String]?
+    public let detail: String?
+    public init(state: String, done: Int = 0, total: Int = 0, reason: String? = nil,
+                count: Int? = nil, types: [String]? = nil, detail: String? = nil) {
         self.state = state; self.done = done; self.total = total; self.reason = reason
+        self.count = count; self.types = types; self.detail = detail
     }
-    enum CodingKeys: String, CodingKey { case state, done, total, reason }
+    enum CodingKeys: String, CodingKey { case state, done, total, reason, count, types, detail }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         state = try c.decode(String.self, forKey: .state)
         done = try c.decodeIfPresent(Int.self, forKey: .done) ?? 0
         total = try c.decodeIfPresent(Int.self, forKey: .total) ?? 0
         reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        count = (try? c.decodeIfPresent(Int.self, forKey: .count)) ?? nil
+        types = (try? c.decodeIfPresent([String].self, forKey: .types)) ?? nil
+        detail = (try? c.decodeIfPresent(String.self, forKey: .detail)) ?? nil
     }
 }
 
@@ -219,12 +228,24 @@ public func sourceChipDetail(_ s: SourceInfo, arrived: Int, shown: Int, _ lang: 
     case "failed":
         let reason = s.readState?.reason ?? ""
         if reason.isEmpty { return Strings.text("m14c_chipFailed", lang) }
-        let words = reason == "folder not found" ? Strings.text("m14c_reasonFolderNotFound", lang) : reason
+        let words = sourceReasonText(s.readState!, lang)
         return String(format: Strings.text("m14c_chipFailedReason", lang), words)
     default:
         if shown > 0 { return "\(arrived)/\(shown)" }
         if let n = s.assets, n > 0 { return Strings.count(n, .photo, lang) }
         return s.readState == nil ? Strings.text("m14c_chipWaiting", lang) : Strings.text("m14c_chipEmpty", lang)
+    }
+}
+
+/// The engine's reason code for a folder that gave no photos, in words (M15 fix: "Toskana 2026" showed 0 photos).
+public func sourceReasonText(_ r: SourceReadState, _ lang: Lang) -> String {
+    switch r.reason ?? "" {
+    case "folder not found": return Strings.text("m14c_reasonFolderNotFound", lang)
+    case "no_access": return Strings.text("m15_reasonNoAccess", lang)
+    case "icloud_only": return String(format: Strings.text("m15_reasonICloud", lang), r.count ?? 0)
+    case "unsupported": return String(format: Strings.text("m15_reasonUnsupported", lang), (r.types ?? []).joined(separator: ", "))
+    case "failed": return r.detail ?? Strings.text("m14c_chipFailed", lang)
+    default: return r.reason ?? ""
     }
 }
 

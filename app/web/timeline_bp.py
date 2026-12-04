@@ -117,6 +117,7 @@ def list_sources(cid):
         d['devices'] = devices[:3]
         # M14c: what the chip says while the album is built (waiting, reading n of m, no photos found, failed).
         d['read_state'] = source_state(d, i, os.path.isdir(r['path']), job)
+        d.pop('read_json', None)
         out.append(d)
     labels = chip_labels(out)
     for d in out:

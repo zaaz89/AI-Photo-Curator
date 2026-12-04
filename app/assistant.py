@@ -12,7 +12,7 @@ import subprocess
 from collections import Counter
 
 from app import settings
-from app.importers.local_importer import walk_source
+from app.importers.local_importer import new_read_report, read_problem, walk_source
 from app.metadata.exif_reader import exiftool_path
 
 SAMPLE = 40
@@ -80,11 +80,16 @@ def suggest(paths: list[str]) -> dict:
         if not os.path.isdir(path):
             rejected.append({'path': raw, 'problem': 'not a folder'})
             continue
-        files = [f for f, _ in islice(walk_source(path), COUNT_LIMIT + 1)]
+        report = new_read_report()
+        files = [f for f, _ in islice(walk_source(path, report), COUNT_LIMIT + 1)]
         more = len(files) > COUNT_LIMIT
         files = files[:COUNT_LIMIT]
         if not files:
-            rejected.append({'path': raw, 'problem': 'no photos or videos'})
+            # Say why (M15 fix): a folder macOS does not let the app read looked exactly like an empty one.
+            why = (read_problem(report, 0) or {}).get('reason')
+            rejected.append({'path': raw, 'problem': {
+                'no_access': 'no access', 'icloud_only': 'only in iCloud',
+                'unsupported': 'no supported types'}.get(why, 'no photos or videos')})
             continue
         step = max(1, len(files) // SAMPLE)
         rows = _read_sample(files[::step][:SAMPLE])

@@ -116,17 +116,30 @@ def _clusters(matches):
                     'matches': members})
 
 
+def _candidates(ref_photos, p):
+    cands = [r for r in ref_photos if abs(r['sort_key'] - p['sort_key']) <= WINDOW_S]
+    cands.sort(key=lambda r: abs(r['sort_key'] - p['sort_key']))
+    return cands[:MAX_CANDIDATES]
+
+
 def _scene_evidence(ref_photos, photos, progress=None, cancelled=lambda: False) -> dict:
+    # M15: the keypoints of every photo that will be compared, at once in the worker pool.
+    from app.quality.pixels import prefetch_orb
+    need = []
+    for p in photos:
+        cands = _candidates(ref_photos, p)
+        if cands:
+            need.append(p['path'])
+            need += [r['path'] for r in cands]
+    prefetch_orb(need, cancelled, progress)
     best_per_photo = []
     for k, p in enumerate(photos):
         if cancelled():
             break
         if progress:
             progress('Matching scenes between devices', k, len(photos))
-        cands = [r for r in ref_photos if abs(r['sort_key'] - p['sort_key']) <= WINDOW_S]
-        cands.sort(key=lambda r: abs(r['sort_key'] - p['sort_key']))
         best = None
-        for r in cands[:MAX_CANDIDATES]:
+        for r in _candidates(ref_photos, p):
             good, inl = scene_match(p['path'], r['path'])
             if inl >= MIN_INLIERS and (best is None or inl > best['inliers']):
                 best = {'photo': p['rel_path'], 'reference': r['rel_path'], 'inliers': inl,

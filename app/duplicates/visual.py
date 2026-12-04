@@ -40,6 +40,11 @@ def signature_and_sharpness(path: str) -> Optional[tuple[bytes, float]]:
     im = _open(path, 512, 'L')
     if im is None:
         return None
+    return signature_from_image(im)
+
+
+def signature_from_image(im: Image.Image) -> tuple[bytes, float]:
+    """Signature and sharpness of a grey image already reduced to 512 px (app/quality/pixels.py decodes once)."""
     a = np.asarray(im.resize((8, 8), Image.Resampling.BILINEAR), dtype=np.float32)
     dh = np.asarray(im.resize((9, 8), Image.Resampling.BILINEAR), dtype=np.float32)
     dv = np.asarray(im.resize((8, 9), Image.Resampling.BILINEAR), dtype=np.float32)
@@ -65,17 +70,31 @@ def similarity_matrix(sigs: np.ndarray) -> np.ndarray:
 _orb = None
 
 
-@lru_cache(maxsize=4096)
-def orb_features(path: str):
+# ORB keypoints measured with the photo's single decode (app/quality/pixels.py), by path; the per-day pipeline
+# fills it before the day's moments and empties it after, so it holds one day at most.
+PRIMED: dict = {}
+
+
+def orb_from_array(gray: np.ndarray):
     global _orb
     if _orb is None:
         _orb = cv2.ORB_create(nfeatures=1500)
+    kp, des = _orb.detectAndCompute(gray, None)
+    pts = np.float32([k.pt for k in kp]) if kp else np.zeros((0, 2), np.float32)
+    return pts, des
+
+
+def orb_features(path: str):
+    hit = PRIMED.get(path)
+    return hit if hit is not None else _orb_decoded(path)
+
+
+@lru_cache(maxsize=4096)
+def _orb_decoded(path: str):
     im = _open(path, 800, 'L')
     if im is None:
         return None, None
-    kp, des = _orb.detectAndCompute(np.asarray(im), None)
-    pts = np.float32([k.pt for k in kp]) if kp else np.zeros((0, 2), np.float32)
-    return pts, des
+    return orb_from_array(np.asarray(im))
 
 
 _bf = cv2.BFMatcher(cv2.NORM_HAMMING)

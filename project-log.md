@@ -572,3 +572,21 @@ Swift NOT compiled, tests NOT run (Linux). AlbumJourneyTests and LibraryModelTes
 App.swift needs no change. Compile-risk spots and visual checklist: `notes/m15-apple-polish.md` (Package 2 = M15b).
 Open: `LibraryModel` split; `notes/m14a-journey.md` still describes four stations (historic note); answers given during
 an analysis are kept in UserDefaults per album until the album's questions are answered.
+### 2026-12-04, Claude: analysis speed + the folder with 0 photos (`claude/speed-empty-folder`)
+Base `claude/m14c-survey` (PR #23); independent of `claude/apple-polish` (only Strings.swift is shared: new keys sit
+in a block neither M15 patch touches). Details and numbers: `notes/m15-speed-and-folders.md`.
+- 0 photos: not reproduced (no access to the Mac's album), three causes in the importer fixed. A folder macOS
+  privacy blocks looked empty (`os.walk` swallows the error; the ad-hoc signed app loses its permission on every
+  rebuild), iCloud-only placeholders were skipped silently, and a folder was saved only at its end, so an error
+  late in it left 0 photos and stopped the next folders. Now: `walk_source(..., report)`, chunked saving (200),
+  one failing folder does not stop the others, migration 14 `sources.read_json`, chip/New Album say why
+  (no_access, icloud_only, unsupported, failed). Swift: `SourceReadState` count/types/detail, `sourceReasonText`,
+  6 strings, `M15FolderReadTests.swift` (1 test).
+- Speed: one decode per photo (`app/quality/pixels.py`: signature, focus/ranking, subject sharpness, ORB), helper
+  before the pixel pass, one worker pool per analysis, clock ORB prefetched in the pool, subject sharpness from
+  integral images (same values), helper calls up to 40 photos. Linux, share 100, stand-in helper: 600 files
+  138 → 103 s, 3,000 files 658 → 519 s (day 1 67 → 53 s); one core per real photo: Sony JPEG 865 → 351 ms, iPhone
+  HEIC 2,268 → 571 ms. Peak engine memory 1.67 → 1.88 GB.
+Tests: `uv run pytest` 191 passed (177 + 9 `test_m15_folder_read.py` + 5 `test_m15_speed.py`), with ExifTool.
+NOT done: Swift not compiled; Mac bench at 30 % not run; Apple Vision not measured; the running app not looked at.
+Open: Mac bench (see the note); whether 30 % stays the default share; 2048 px input for Apple Vision in the helper.

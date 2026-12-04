@@ -92,6 +92,17 @@ def chip_labels(sources: list[dict]) -> dict:
     return labels
 
 
+def read_problem_of(source: dict):
+    """The importer's reason code for a folder that gave no photos (`sources.read_json`), or None."""
+    import json
+    raw = source.get('read_json')
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else (raw or {})
+    except ValueError:
+        return None
+    return data.get('problem') if isinstance(data, dict) else None
+
+
 def source_state(source: dict, index: int, exists: bool, job: dict | None) -> dict:
     """What a folder's chip says while the album is built.
 
@@ -112,5 +123,9 @@ def source_state(source: dict, index: int, exists: bool, job: dict | None) -> di
     if job and job.get('running') and not stage and assets == 0:
         return {'state': 'waiting', 'done': 0, 'total': 0}
     if assets == 0:
+        problem = read_problem_of(source)
+        if problem and problem.get('reason') != 'empty':
+            # A reason code the app translates (no_access, icloud_only, unsupported, failed), with its details.
+            return {'state': 'failed', 'done': 0, 'total': 0, **problem}
         return {'state': 'empty', 'done': 0, 'total': 0}
     return {'state': 'read', 'done': assets, 'total': assets}
