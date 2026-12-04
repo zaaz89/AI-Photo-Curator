@@ -62,7 +62,7 @@ struct AlbumHero: View {
                 }
                 let subtitle = albumSubtitle(library)
                 Text(subtitle.isEmpty ? facts : subtitle).font(.title3).foregroundStyle(.white.opacity(0.88))
-                    .contentTransition(.numericText())
+                    .contentTransition(.opacity)                // prose: no rolling letters (visual audit F14)
                 if !library.photos.isEmpty { StoryCounters().padding(.top, Space.xs) }
             }
             .padding(28)

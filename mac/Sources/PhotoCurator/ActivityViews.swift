@@ -8,7 +8,8 @@ let aiGradientColors: [Color] = [
     Color(red: 0.25, green: 0.55, blue: 1.0),
 ]
 
-/// A rotating gradient ring around a symbol. Static when Reduce Motion is on or nothing runs.
+/// A rotating gradient ring around a symbol. Static when Reduce Motion is on or nothing runs. The ring is the one
+/// motion; the symbol inside stays still (no pulse on top of the spin).
 struct AIRing: View {
     let symbol: String
     var size: CGFloat = 22
@@ -35,7 +36,6 @@ struct AIRing: View {
             }
             Image(systemName: symbol)
                 .font(.system(size: size * 0.42, weight: .semibold))
-                .symbolEffect(.pulse, options: .repeating, isActive: spinning && !reduceMotion)
                 .contentTransition(.symbolEffect(.replace))
         }
         .frame(width: size, height: size)
@@ -134,40 +134,5 @@ struct ActivityDetails: View {
         }
         .padding(16)
         .frame(width: 320)
-    }
-}
-
-/// A soft gradient glow along the window edge while local AI runs on this Mac.
-struct AIGlow: View {
-    let active: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack {
-            if active {
-                Group {
-                    if reduceMotion {
-                        glow(.zero)
-                    } else {
-                        TimelineView(.animation) { ctx in
-                            glow(.degrees(ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) / 6 * 360))
-                        }
-                    }
-                }
-                .transition(.opacity)
-            }
-        }
-        .animation(Motion.animation(.settle, reduceMotion: reduceMotion), value: active)
-        .allowsHitTesting(false)
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
-    }
-
-    func glow(_ angle: Angle) -> some View {
-        let gradient = AngularGradient(colors: aiGradientColors, center: .center, angle: angle)
-        return ZStack {
-            RoundedRectangle(cornerRadius: 16).strokeBorder(gradient, lineWidth: 14).blur(radius: 18).opacity(0.9)
-            RoundedRectangle(cornerRadius: 16).strokeBorder(gradient, lineWidth: 2).opacity(0.7)
-        }
     }
 }

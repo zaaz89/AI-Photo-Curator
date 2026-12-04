@@ -56,7 +56,7 @@ private func sorted(_ change: (inout JourneyInput) -> Void = { _ in }) -> AlbumJ
 @Test func unsortedDaysOfferToContinue() {
     let j = sorted { $0.daysSettled = 5 }
     #expect(j.current == .analysis && j.action == .resume)
-    #expect(j.status(.en) == "Paused · 5 of 7 days sorted")
+    #expect(j.status(.en) == "Paused · 5 of 7 days analysed")
     #expect(sorted { $0.daysSettled = 0 }.status(.en) == "Paused")
     // An album with nothing to sort (no days) is not stuck at Sorting.
     let empty = AlbumJourney(JourneyInput(folders: 1, started: true))

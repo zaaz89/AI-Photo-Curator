@@ -546,3 +546,16 @@ Fix: `SurveyTests.swift` had a single-line raw string `#"…"#` split over two l
 Results: `scripts/test-mac.sh` 155 Swift tests (145 + 10) pass, incl. `SurveyTests` (14) and `M14cStageTests` (11); `scripts/build-mac-app.sh` OK; `uv run pytest` 177 passed; token check OK (108/26/5/0); no new compiler warnings compared with #22.
 PR #23 "M14c: Survey (multi-frame decisions) + analysis stage fixes", base `claude/m14-album-journey`. Not merged (owner merges; #22 first).
 Open: nothing was looked at in the running app; visual checklists (Survey and Analysis station) in #23.
+
+### 2026-12-04, Claude (project thread): M15a Apple-level polish, package 1
+Branch `claude/apple-polish` on top of `claude/m14c-survey` (PR #23). Plan, audits and visual checklist in
+`notes/m15-apple-polish.md` and `notes/m15-audit/`. Summary: decorative motion removed (AIGlow, stage blob drift,
+decision flash, ring pulse), grid tiles de-observed with a static pending scrim, motion tokens in spring(duration:bounce:)
+/ smooth / snappy, scoped animations, pinch + double-click zoom in Quick Review, P0 fix for questions marked answered
+after switching the review filter, Inspector status row with Put Back, VoiceOver actions and labels, analysis
+announcements, Survey Tab trap fixed (N = next face), undo toast pauses, about 150 strings rewritten to one glossary
+(EN + SL, gender-neutral SL, no engine jargon, plurals), glass out of content cards.
+Token check OK (padding 108→102, cornerRadius 26→22, fontSystemSize 5→4, animationCurve 0).
+Swift NOT compiled, Swift tests NOT run (Linux; toolchain download blocked). Python untouched.
+Compile-risk spots and the visual checklist: `notes/m15-apple-polish.md`.
+Open: packages 2 to 4 (owner picks order); `questionReview` should be @Published.

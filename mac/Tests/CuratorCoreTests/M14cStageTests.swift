@@ -14,8 +14,8 @@ private func job(_ json: String) throws -> JobStatus {
     let s = try #require(analysisStatus(j))
     #expect(s.phase == .days && s.step == "focus" && s.day == 3 && s.days == 7 && s.done == 12 && s.total == 40)
     #expect(abs(s.fraction - 0.61) < 0.001)
-    #expect(analysisTitle(s, .en) == "Sorting day 3 of 7")
-    #expect(analysisTitle(s, .sl) == "Razvrščam 3. dan od 7")
+    #expect(analysisTitle(s, .en) == "Analysing day 3 of 7")
+    #expect(analysisTitle(s, .sl) == "Analiza: dan 3 od 7")
     #expect(analysisDetail(s, .en) == "checking focus · 12 / 40")
     // The pill and the header read the same words and the same value.
     #expect(activityTitle(j, .en) == analysisTitle(s, .en))
@@ -25,9 +25,9 @@ private func job(_ json: String) throws -> JobStatus {
 @Test func phaseTitlesInTheOwnersWords() {
     let t = { (p: AnalysisPhase, step: String?) in analysisTitle(AnalysisStatus(phase: p, step: step, day: 2, days: 7), .en) }
     #expect(t(.reading, nil) == "Reading photos")
-    #expect(t(.clocks, nil) == "Aligning cameras")
+    #expect(t(.clocks, nil) == "Aligning clocks")
     #expect(t(.places, nil) == "Finding places")
-    #expect(t(.days, "moments") == "Comparing similar shots")
+    #expect(t(.days, "moments") == "Comparing near-identical photos")
     #expect(analysisDetail(AnalysisStatus(phase: .days, step: "moments", day: 2, days: 7), .en) == "Day 2 of 7")
     #expect(analysisTitle(AnalysisStatus(phase: .clocks, paused: true), .en) == Strings.text("phase_paused", .en))
 }

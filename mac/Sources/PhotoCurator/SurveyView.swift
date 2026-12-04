@@ -186,6 +186,19 @@ struct SurveyView: View {
                 }
                 focused = true
             }
+            // A1: everything a click or a key does on a frame, as named VoiceOver actions on that frame.
+            .accessibilityAction(named: Text(library.tr("barPick"))) {
+                withMotion(.quick, reduceMotion: reduceMotion) { _ = session.pick(i + 1) }
+            }
+            .accessibilityAction(named: Text(library.tr("barAdd"))) {
+                guard !session.isKeeper(p.id) else { return }
+                withMotion(.quick, reduceMotion: reduceMotion) { _ = session.toggleKeeper(i + 1) }
+            }
+            .accessibilityAction(named: Text(library.tr("barLeaveOut"))) {
+                guard session.isKeeper(p.id) else { return }
+                withMotion(.quick, reduceMotion: reduceMotion) { _ = session.toggleKeeper(i + 1) }
+            }
+            .accessibilityAction(named: Text(library.tr("surveyConfirm"))) { confirm(accepting: false) }
             .id(p.id)
         }
         if layout.filmstrip {
@@ -288,7 +301,11 @@ struct SurveyView: View {
         if press.modifiers.contains(.command) { mods.insert(.command) }
         if press.modifiers.contains(.option) { mods.insert(.option) }
         if press.modifiers.contains(.control) { mods.insert(.control) }
-        guard let key, let action = ReviewKeymap.action(for: key, modifiers: mods, in: .survey) else { return .ignored }
+        guard let key else { return .ignored }
+        // A3: Tab (and ⇧Tab) is "next face" only while zoomed; otherwise it passes through, so Full Keyboard Access
+        // can reach the buttons and Tab never changes the view. N is "next face" at any time.
+        if key == .tab && (!zoomed || mods.contains(.shift)) { return .ignored }
+        guard let action = ReviewKeymap.action(for: key, modifiers: mods, in: .survey) else { return .ignored }
         if showCoach { dismissCoach() }          // the key still acts: the coach never costs a press
         perform(action)
         return .handled
@@ -502,7 +519,7 @@ struct SurveyFrame: View {
     @Binding var centre: ZoomPoint
     /// This frame's faces, one per person in the same order under every frame (nil: not found here).
     let faces: [Photo.Faces.Box?]
-    /// The person Tab is on while zoomed (ringed in every frame).
+    /// The person N (or Tab while zoomed) is on (ringed in every frame).
     let activeFace: Int?
     /// Click (true with ⇧).
     let tap: (Bool) -> Void

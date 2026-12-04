@@ -14,11 +14,18 @@ import Testing
 }
 
 @Test func springsMatchTheSpec() {
-    #expect(MotionToken.arrive.curve == .spring(response: 0.45, dampingFraction: 0.82))
-    #expect(MotionToken.settle.curve == .spring(response: 0.6, dampingFraction: 0.9))
-    #expect(MotionToken.drop.curve == .spring(response: 0.55, dampingFraction: 0.72))
-    #expect(MotionToken.stack.curve == .spring(response: 0.5, dampingFraction: 0.85))
-    #expect(MotionToken.quick.curve.isSpring)
+    #expect(MotionToken.arrive.curve == .spring(duration: 0.45, bounce: 0.15))
+    #expect(MotionToken.settle.curve == .smooth(duration: 0.5))
+    #expect(MotionToken.drop.curve == .smooth(duration: 0.45))
+    #expect(MotionToken.stack.curve == .snappy(duration: 0.4))
+    #expect(MotionToken.quick.curve == .snappy(duration: 0.2))
+    for token in [MotionToken.arrive, .settle, .drop, .stack, .quick] { #expect(token.curve.isSpring) }
+}
+
+@Test func nothingFallingAwayBounces() {
+    // A dropped photo must not bounce back up: `drop` is a spring without bounce.
+    #expect(MotionToken.drop.curve == .smooth(duration: 0.45))
+    if case let .spring(_, bounce) = MotionToken.arrive.curve { #expect(bounce > 0 && bounce < 0.3) }
 }
 
 @Test func reducedMotionIsNeverASpring() {

@@ -45,6 +45,8 @@ private func near(_ a: ZoomPoint, _ x: Double, _ y: Double) -> Bool { abs(a.x - 
     #expect(a(.delete) == .command(.back) && a(.character("f")) == .command(.favourite) && a(.character("s")) == .command(.skip))
     #expect(a(.character("z")) == .command(.zoom) && a(.space) == .command(.zoomHold))
     #expect(a(.escape) == .command(.close) && a(.character("?"), .shift) == .command(.keys))
+    #expect(a(.character("n")) == .command(.nextFace) && a(.character("N")) == .command(.nextFace))   // A3: a letter, not only Tab
+    #expect(ReviewKeymap.command(for: .character("n"), in: .single) == nil)
     #expect(a(.up) == nil && a(.character("c")) == nil)
     #expect(ReviewKeymap.digit(forKeyCode: 18) == 1 && ReviewKeymap.digit(forKeyCode: 25) == 9 && ReviewKeymap.digit(forKeyCode: 92) == 9)
     #expect(ReviewKeymap.digit(forKeyCode: 29) == nil)            // 0 is no frame

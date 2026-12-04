@@ -303,7 +303,7 @@ struct PhotosStation: View {
                 Image(systemName: "clock.badge.questionmark").foregroundStyle(StatusColor.warning)
                 Text(String(format: library.tr("photosStationClocksUnsure"), unsure)).font(TypeRole.body)
                 Spacer()
-                Button(library.tr("photosStationClocksCheck")) { library.destination = .people }.buttonStyle(.glass)
+                Button(library.tr("photosStationClocksCheck")) { library.destination = .people }.buttonStyle(.bordered)
             } else {
                 Image(systemName: "clock.badge.checkmark").foregroundStyle(StatusColor.kept)
                 Text(library.tr(journey.analysisSettled ? "photosStationClocksOK" : "photosStationClocksLater"))
@@ -354,7 +354,10 @@ struct FolderChip: View {
             Divider()
             Button(library.tr("removeFolderMenu"), role: .destructive, action: remove).disabled(!removable)
         }
-        .accessibilityElement(children: .combine)
+        // A17: .contain keeps the × reachable as its own button (.combine merged it into the chip's label); the
+        // remove action is also a named VoiceOver action on the chip.
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: Text(library.tr("removeFolderMenu"))) { if removable { remove() } }
     }
 
     var details: String {
@@ -418,7 +421,7 @@ struct QuestionsStation: View {
                     }
                     .frame(maxWidth: 560)
                     Button(library.tr("acceptRest")) { library.acceptQuestions() }
-                        .buttonStyle(.glass).controlSize(.large)
+                        .buttonStyle(.bordered).controlSize(.large)
                         .help(library.tr("questionsAcceptHelp"))
                     SettingsStrip().frame(maxWidth: 560)
                 } else {
@@ -439,7 +442,7 @@ struct QuestionsStation: View {
             Text(library.tr("questionsDoneText")).font(TypeRole.body).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).frame(maxWidth: 480)
             HStack(spacing: Space.l) {
-                Button(library.tr("questionsReviewAgain")) { library.startReview() }.buttonStyle(.glass)
+                Button(library.tr("questionsReviewAgain")) { library.startReview() }.buttonStyle(.bordered)
                 Button(library.tr("questionsOpenMoments")) { library.destination = .moments }.buttonStyle(.link)
             }
         }
@@ -517,8 +520,8 @@ struct AlbumStation: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer()
-            Button(library.tr("albumExportAgain")) { library.requestExport() }.buttonStyle(.glass)
-            Button(library.tr("clearWorkingData")) { library.removeAlbumRequest = library.tripId }.buttonStyle(.glass)
+            Button(library.tr("albumExportAgain")) { library.requestExport() }.buttonStyle(.bordered)
+            Button(library.tr("clearWorkingData")) { library.removeAlbumRequest = library.tripId }.buttonStyle(.bordered)
                 .help(library.tr("clearWorkingDataHelp"))
         }
         .padding(Space.xl)

@@ -256,15 +256,15 @@ struct ClockLane: View {
             if clock.status == "reference" {
                 Label(library.tr("clockReferenceShort"), systemImage: "scope").font(.callout).foregroundStyle(.secondary)
             } else if clock.pending, let s = clock.suggestedS {
-                Button(String(format: library.tr("alignBy"), shiftText(s))) { act("accept") }.buttonStyle(.glassProminent)
+                Button(String(format: library.tr("alignBy"), shiftText(s))) { act("accept") }.buttonStyle(.borderedProminent)
                     .defaultActionKey(if: returnKeyAligns)
-                Button(library.tr("no")) { act("reject") }.buttonStyle(.glass)
+                Button(library.tr("no")) { act("reject") }.buttonStyle(.bordered)
             } else if let a = clock.appliedS, a != 0 {
-                Button(library.tr("undo")) { act("reset") }.buttonStyle(.glass)
+                Button(library.tr("undo")) { act("reset") }.buttonStyle(.bordered)
             }
             if clock.status != "reference" {
                 Button { seconds = clock.appliedS ?? 0; manual = true } label: { Image(systemName: "slider.horizontal.3") }
-                    .buttonStyle(.glass).help(library.tr("manualShift")).accessibilityLabel(library.tr("manualShift"))
+                    .buttonStyle(.bordered).help(library.tr("manualShift")).accessibilityLabel(library.tr("manualShift"))
                     .popover(isPresented: $manual, arrowEdge: .bottom) { manualPopover }
             }
         }

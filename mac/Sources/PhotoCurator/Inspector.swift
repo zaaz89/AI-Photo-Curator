@@ -26,6 +26,9 @@ struct InspectorView: View {
 
                     Text(p.filename).font(.headline).lineLimit(2).textSelection(.enabled)
 
+                    // R7: first the answer to "why is this photo in or out?", with Put Back when it is out.
+                    statusRow(p)
+
                     HStack(spacing: 8) {          // the inspector is glass already: plain buttons, no glass on glass
                         Group {
                             Button { library.toggleFavourite() } label: {
@@ -37,14 +40,13 @@ struct InspectorView: View {
                             }
                             .buttonStyle(.bordered)
                             .tint(p.favorite ? .pink : nil)
-                            Button { library.toggleLeaveOut() } label: {
-                                Label {
-                                    Text(library.tr(p.rejected ? "keep" : "leaveOut"))
-                                } icon: {
-                                    Image(systemName: p.rejected ? "arrow.uturn.backward" : "eye.slash").contentTransition(.symbolEffect(.replace))
+                            // A photo that is out has Put Back in the status row above instead.
+                            if p.goesToAlbumDespiteFocus {
+                                Button { library.toggleLeaveOut() } label: {
+                                    Label(library.tr("leaveOut"), systemImage: "eye.slash")
                                 }
+                                .buttonStyle(.bordered)
                             }
-                            .buttonStyle(.bordered)
                         }
                     }
                     .controlSize(.large)
@@ -69,20 +71,27 @@ struct InspectorView: View {
                     }
                     .font(.callout)
 
+                    // The focus override is rarely needed: tucked away under Advanced (R7).
                     if let focus = p.focus, !p.isVideo {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(library.tr("focus")).font(.subheadline.weight(.semibold))
-                            Picker(library.tr("focus"), selection: Binding(
-                                get: { focus.override ?? "auto" },
-                                set: { library.setFocus($0 == "auto" ? nil : $0) })) {
-                                Text(library.tr("auto")).tag("auto")
-                                Text(library.tr("tier_sharp")).tag("sharp")
-                                Text(library.tr("tier_soft")).tag("soft")
-                                Text(library.tr("tier_blurry")).tag("blurry")
+                        DisclosureGroup(library.tr("inspectorAdvanced")) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(library.tr("focus")).font(.subheadline.weight(.semibold))
+                                Picker(library.tr("focus"), selection: Binding(
+                                    get: { focus.override ?? "auto" },
+                                    set: { library.setFocus($0 == "auto" ? nil : $0) })) {
+                                    Text(library.tr("auto")).tag("auto")
+                                    Text(library.tr("tier_sharp")).tag("sharp")
+                                    Text(library.tr("tier_soft")).tag("soft")
+                                    Text(library.tr("tier_blurry")).tag("blurry")
+                                }
+                                .pickerStyle(.segmented)
+                                .labelsHidden()
+                                Text(library.tr("focusOverrideHint")).font(.caption).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
                             }
-                            .pickerStyle(.segmented)
-                            .labelsHidden()
+                            .padding(.top, Space.xs)
                         }
+                        .font(.callout)
                     }
 
                     if !p.isVideo {
@@ -108,6 +117,35 @@ struct InspectorView: View {
                                    systemImage: n > 1 ? "square.on.square" : "photo",
                                    description: Text(library.tr(n > 1 ? "multiHint" : "noSelectionHint")))
         }
+    }
+
+    /// "In album" / "Left out · Blurred by movement" as a pill, and Put Back for a photo that is out.
+    @ViewBuilder
+    func statusRow(_ p: Photo) -> some View {
+        let verdict = sortVerdict(p)
+        let inAlbum = p.goesToAlbumDespiteFocus              // the export's rule, same as the verdict's
+        let reason = sortReasonText(p, library.lang)
+        let state = library.tr(inAlbum ? "inAlbum" : "tray_removed")
+        let text = reason.map { state + " · " + $0 } ?? state
+        HStack(spacing: 8) {
+            Label(text, systemImage: inAlbum ? (verdict == .check ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                                             : "eye.slash.fill")
+                .font(.callout.weight(.medium))
+                .lineLimit(2)
+                .padding(.horizontal, Space.m).padding(.vertical, Space.xxs)
+                .foregroundStyle(inAlbum ? (verdict == .check ? StatusColor.lookText : StatusColor.keptText) : StatusColor.onRemoved)
+                .background(inAlbum ? (verdict == .check ? StatusColor.look : StatusColor.kept).opacity(0.18) : StatusColor.removedFill,
+                            in: .capsule)
+                .accessibilityLabel(String(format: library.tr("inspectorStatusA11y"), text))
+            Spacer(minLength: 0)
+            if !inAlbum {
+                Button { library.offerUndo(.putBack, count: library.setInAlbum([p.id], true)) } label: {
+                    Label(library.tr("putBack"), systemImage: "arrow.uturn.backward")
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .motionAnimation(.quick, value: inAlbum)
     }
 
     func row(_ key: String, _ value: String) -> some View {
@@ -206,7 +244,7 @@ struct NewEventSheet: View {
             HStack {
                 Spacer()
                 Button(library.tr("cancel"), role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button(library.tr("create"), action: create).keyboardShortcut(.defaultAction).buttonStyle(.glassProminent)
+                Button(library.tr("create"), action: create).keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent)
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }

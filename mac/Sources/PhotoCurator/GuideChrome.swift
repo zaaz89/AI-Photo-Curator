@@ -214,7 +214,7 @@ struct FaceCrop: View {
 
     var body: some View {
         let state = eyeState(box)
-        let colour: Color = state == "closed" ? .orange : (state == "unsure" ? .gray : .green)
+        let colour: Color = state == "closed" ? StatusColor.look : (state == "unsure" ? .gray : StatusColor.kept)
         ZStack {
             Circle().fill(.fill.tertiary)
             if let image { Image(nsImage: image).resizable().aspectRatio(contentMode: .fill) }
@@ -231,7 +231,7 @@ struct FaceCrop: View {
             if box.lookingAway == true {
                 Image(systemName: "arrow.turn.up.right")
                     .font(.system(size: size * 0.16, weight: .bold)).foregroundStyle(.white)
-                    .padding(size * 0.07).background(Color.orange, in: .circle)
+                    .padding(size * 0.07).background(StatusColor.look, in: .circle)
             }
         }
         .task(id: url.path + "\(box.x)\(box.y)") { image = await crop() }
@@ -274,35 +274,48 @@ struct FaceComparison: View {
         let rows = matchFaces(boxes, reference: ref)
         HStack(alignment: .top, spacing: 14) {
             ForEach(Array(frames.enumerated()), id: \.element.id) { col, f in
-                VStack(spacing: 8) {
-                    // Without faces to compare, the frames themselves are shown larger.
-                    PhotoCover(photo: f, side: 520, radius: 8)
-                        .frame(width: rows.isEmpty ? 240 : faceSize * 1.5, height: rows.isEmpty ? 160 : faceSize)
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(f.id == current ? Color.white : .clear, lineWidth: 3)
-                        }
-                        .overlay(alignment: .topLeading) {
-                            Image(systemName: f.goesToAlbumDespiteFocus ? "checkmark.circle.fill" : "xmark.circle.fill")
-                                .foregroundStyle(f.goesToAlbumDespiteFocus ? Color.green : Color.gray)
-                                .font(.title3).padding(4).shadow(radius: 2)
-                        }
-                    ForEach(rows.indices, id: \.self) { r in
-                        if let b = rows[r][col] {
-                            FaceCrop(url: f.fileURL, box: b, size: faceSize)
-                        } else {
-                            Circle().strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                                .frame(width: faceSize, height: faceSize)
-                                .overlay { Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.tertiary) }
-                                .help(library.tr("faceNotFound"))
-                        }
-                    }
-                }
-                .padding(6)
-                .background(f.id == current ? Color.white.opacity(0.08) : .clear, in: .rect(cornerRadius: 12))
-                .contentShape(.rect)
-                .onTapGesture { pick?(f) }
+                // A13: each column is a real button (focusable, announced), named after its frame, with its state.
+                Button { pick?(f) } label: { column(f, index: col, rows: rows) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(String(format: library.tr("surveyFrameA11y"), col + 1, frames.count,
+                                               gridTileAccessibilityLabel(f, library.lang)))
+                    .accessibilityValue(library.tr(f.goesToAlbumDespiteFocus ? "inAlbum" : "notInAlbum"))
+                    .accessibilityAddTraits(f.id == current ? .isSelected : [])
             }
         }
+    }
+
+    func column(_ f: Photo, index col: Int, rows: [[Photo.Faces.Box?]]) -> some View {
+        let inAlbum = f.goesToAlbumDespiteFocus
+        return VStack(spacing: 8) {
+            // Without faces to compare, the frames themselves are shown larger.
+            PhotoCover(photo: f, side: 520, radius: 8)
+                .frame(width: rows.isEmpty ? 240 : faceSize * 1.5, height: rows.isEmpty ? 160 : faceSize)
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(f.id == current ? Color.white : .clear, lineWidth: 3)
+                }
+                .overlay(alignment: .topLeading) {
+                    // White glyph on a solid AA status fill: readable on any photo (not gray on a photo).
+                    Image(systemName: inAlbum ? "checkmark.circle.fill" : "xmark.circle.fill")
+                        .symbolRenderingMode(.palette)
+                        .foregroundStyle(Color.white, inAlbum ? StatusColor.kept : StatusColor.removedFill)
+                        .font(.title3).padding(4).shadow(radius: 2)
+                        .accessibilityHidden(true)
+                }
+            ForEach(rows.indices, id: \.self) { r in
+                if let b = rows[r][col] {
+                    FaceCrop(url: f.fileURL, box: b, size: faceSize)
+                } else {
+                    Circle().strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
+                        .frame(width: faceSize, height: faceSize)
+                        .overlay { Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.tertiary) }
+                        .help(library.tr("faceNotFound"))
+                }
+            }
+        }
+        .padding(6)
+        .background(f.id == current ? Color.white.opacity(0.08) : .clear, in: .rect(cornerRadius: 12))
+        .contentShape(.rect)
     }
 }

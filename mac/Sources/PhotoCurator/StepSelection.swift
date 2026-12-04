@@ -10,15 +10,17 @@ struct StepSelection: View {
         StepPage(title: library.tr("stepTitle_selection"), symbol: "square.stack.3d.up", lead: library.tr("lead_selection"), status: status, scrolls: false) {
             VStack(spacing: 16) {
                 HStack(spacing: 14) {
-                    Picker("", selection: $library.selectionView) {
+                    // A5: a name for VoiceOver; the segmented control still shows no label.
+                    Picker(library.tr("selectionShow"), selection: $library.selectionView) {
                         ForEach(SelectionView.allCases) { v in Text(label(v)).tag(v) }
                     }
                     .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 560)
                     Button { library.startReview() } label: {
                         Label(library.tr("quickReview") + "  ⌘R", systemImage: "rectangle.stack.badge.play")
                     }
-                    // Secondary (M12e, #16): the page's primary is Next in the bottom bar.
-                    .buttonStyle(.glass).help(library.tr("quickReviewHelp"))
+                    // Secondary (M12e, #16): the page's primary is Next in the bottom bar. Bordered, not glass: this
+                    // sits in the page's content, and Liquid Glass is for floating controls only (AGENTS.md).
+                    .buttonStyle(.bordered).help(library.tr("quickReviewHelp"))
                 }
                 .padding(.horizontal, 8)
                 Group {
@@ -115,8 +117,8 @@ struct MomentsPanel: View {
                 Spacer()
                 // M14c: Survey from this moment on (all frames side by side, 1–9 picks, Return confirms).
                 Button { surveyFromHere() } label: { Label(library.tr("compare"), systemImage: "rectangle.split.3x1") }
-                    .buttonStyle(.glass).controlSize(.large).help(library.tr("compareHelp")).disabled(g.members.count < 2)
-                Button(library.tr("acceptRest")) { acceptRest() }.buttonStyle(.glass).controlSize(.large)
+                    .buttonStyle(.bordered).controlSize(.large).help(library.tr("compareHelp")).disabled(g.members.count < 2)
+                Button(library.tr("acceptRest")) { acceptRest() }.buttonStyle(.bordered).controlSize(.large)
                     .help(library.tr("acceptRestHelp"))
             }
             let frameBoxes = g.members.map { library.photo($0.id)?.faces?.boxes ?? [] }
@@ -269,9 +271,17 @@ struct MomentRow: View {
             Image(systemName: group.chosenByOwner ? "hand.thumbsup.fill" : (group.clear ? "sparkles" : "circle.fill"))
                 .font(group.clear || group.chosenByOwner ? .callout : .caption2)
                 .foregroundStyle(group.chosenByOwner ? StatusColor.kept : (group.clear ? .secondary : StatusColor.look))
-                .help(library.tr(group.chosenByOwner ? "yourChoice" : (group.clear ? "decidedAuto" : "needsYou")))
+                .help(statusText)
+                .accessibilityHidden(true)                      // A8: its meaning is the row's value below
         }
         .padding(.vertical, 3)
+        // One row, one VoiceOver stop: "Moment 3, 14:02 · 4 photos", with the status as its value.
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(statusText)
+    }
+
+    var statusText: String {
+        library.tr(group.chosenByOwner ? "yourChoice" : (group.clear ? "decidedAuto" : "needsYou"))
     }
 }
 
@@ -341,7 +351,15 @@ struct FrameColumn: View {
         }
         .contentShape(.rect)
         .accessibilityElement(children: .contain)
+        // A9: which frame this is, so "Recommended" and the buttons inside are not anonymous.
+        .accessibilityLabel(frameLabel)
         .accessibilityAddTraits(highlighted ? .isSelected : [])
+    }
+
+    var frameLabel: String {
+        let index = (group.members.firstIndex { $0.id == member.id } ?? 0) + 1
+        let name = photo.map { gridTileAccessibilityLabel($0, library.lang) } ?? URL(fileURLWithPath: member.path).lastPathComponent
+        return String(format: library.tr("surveyFrameA11y"), index, group.members.count, name)
     }
 
     func buttons(iconsOnly: Bool, stacked: Bool) -> some View {
@@ -351,7 +369,7 @@ struct FrameColumn: View {
                 Label(library.tr(isKeeper ? "chosenForAlbum" : "keepThisOne"), systemImage: isKeeper ? "checkmark.circle.fill" : "circle")
                     .labelStyle(iconsOnly ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
             }
-            .buttonStyle(.glass).tint(isKeeper ? .green : nil)
+            .buttonStyle(.bordered).tint(isKeeper ? StatusColor.kept : nil)
             .disabled(isKeeper)
             .help(library.tr(isKeeper ? "chosenForAlbum" : "keepThisOne"))
             if !isKeeper {
@@ -359,7 +377,7 @@ struct FrameColumn: View {
                     Label(library.tr(alsoKept ? "keptToo" : "keepToo"), systemImage: alsoKept ? "plus.circle.fill" : "plus.circle")
                         .labelStyle(iconsOnly ? AnyLabelStyle(.iconOnly) : AnyLabelStyle(.titleAndIcon))
                 }
-                .buttonStyle(.glass).tint(alsoKept ? .green : nil)
+                .buttonStyle(.bordered).tint(alsoKept ? StatusColor.kept : nil)
                 .help(library.tr("keepTooHelp"))
             }
         }
@@ -403,8 +421,8 @@ struct ToggleGrid: View {
                 Text(library.tr(kind == .blurry ? "blurryLead" : "leftOutLead")).foregroundStyle(.secondary).lineLimit(2)
                 Spacer()
                 if kind == .blurry && !ids.isEmpty {
-                    Button(library.tr("keepAll")) { library.setBlurryInAlbum(ids, true) }.buttonStyle(.glass)
-                    Button(library.tr("leaveOutAll")) { library.setBlurryInAlbum(ids, false) }.buttonStyle(.glass)
+                    Button(library.tr("keepAll")) { library.setBlurryInAlbum(ids, true) }.buttonStyle(.bordered)
+                    Button(library.tr("leaveOutAll")) { library.setBlurryInAlbum(ids, false) }.buttonStyle(.bordered)
                 }
             }
             if ids.isEmpty {
@@ -430,12 +448,17 @@ struct ToggleGrid: View {
                                               systemImage: inAlbum ? "checkmark.circle.fill" : "eye.slash.fill")
                                             .font(.caption.weight(.semibold)).padding(.horizontal, 8).padding(.vertical, 4)
                                             .background(.regularMaterial, in: .capsule)
-                                            .foregroundStyle(inAlbum ? Color.green : Color.secondary).padding(8)
+                                            .foregroundStyle(inAlbum ? StatusColor.keptText : Color.secondary).padding(8)
                                     }
                                     .contentShape(.rect)
                             }
                             .buttonStyle(.plain)
                             .help(library.tr(inAlbum ? "clickToLeaveOut" : "clickToKeep"))
+                            // A10: the photo by name, its state as the value, and toggle semantics.
+                            .accessibilityLabel(gridTileAccessibilityLabel(p, library.lang))
+                            .accessibilityValue(library.tr(inAlbum ? "inAlbum" : "notInAlbum"))
+                            .accessibilityHint(library.tr(inAlbum ? "clickToLeaveOut" : "clickToKeep"))
+                            .accessibilityAddTraits(.isToggle)
                             .motionAnimation(.quick, value: inAlbum)
                         }
                     }

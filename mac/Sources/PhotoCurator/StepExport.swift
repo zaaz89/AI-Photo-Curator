@@ -45,13 +45,19 @@ struct StepExport: View {
     var choices: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: ExportKind.allCases.count), spacing: 16) {
             ForEach(ExportKind.allCases) { k in
+                let selected = choice.kind == k
                 Button { withMotion(.quick) { choice.kind = k } } label: {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
-                            Image(systemName: icon(k)).font(.title2).foregroundStyle(choice.kind == k ? Color.green : .secondary)
+                            Image(systemName: icon(k)).font(.title2).foregroundStyle(selected ? StatusColor.keptText : .secondary)
                             Spacer()
-                            Image(systemName: choice.kind == k ? "checkmark.circle.fill" : "circle")
-                                .font(.title3).foregroundStyle(choice.kind == k ? Color.green : Color.secondary.opacity(0.5))
+                            // Selected is marked by shape and a word, not by colour alone (A16, WCAG 1.4.1).
+                            if selected {
+                                Text(library.tr("exportKindSelected")).font(TypeRole.label.weight(.semibold))
+                                    .foregroundStyle(StatusColor.keptText)
+                            }
+                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                .font(.title3).foregroundStyle(selected ? StatusColor.keptText : Color.secondary)
                         }
                         Text(library.tr("exportKind_" + k.rawValue)).font(.title3.weight(.semibold))
                         Text(library.tr("exportKindText_" + k.rawValue)).font(.callout).foregroundStyle(.secondary)
@@ -62,8 +68,8 @@ struct StepExport: View {
                     .contentShape(.rect)
                 }
                 .buttonStyle(.plain)
-                .card(hover: true, highlight: choice.kind == k ? .green : nil)
-                .accessibilityAddTraits(choice.kind == k ? .isSelected : [])
+                .card(hover: true, highlight: selected ? StatusColor.kept : nil)
+                .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
     }
@@ -124,7 +130,8 @@ struct StepExport: View {
                 if !notes.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(notes, id: \.key) { k, n in
-                            Label("\(n) " + library.trCode("warn_", k, other: "warn_other"), systemImage: "info.circle")
+                            // "Left out by you: 3": a label and a number, so no plural form is needed.
+                            Label(library.trCode("warn_", k, other: "warn_other") + ": \(n)", systemImage: "info.circle")
                                 .font(.callout).foregroundStyle(.secondary)
                         }
                     }
@@ -145,8 +152,11 @@ struct StepExport: View {
 
     func previewDetail(_ p: ExportPreview) -> String {
         var parts = [ByteCountFormatter.string(fromByteCount: Int64(p.bytes), countStyle: .file)]
-        if p.files != p.photoIds.count { parts.append(String(format: library.tr("pairedFiles"), p.files - p.photoIds.count)) }
-        if let f = p.foldersCount, choice.kind == .archive { parts.append(String(format: library.tr("foldersCount"), f)) }
+        let l = library.lang
+        if p.files != p.photoIds.count {
+            parts.append(String(format: library.tr("pairedFiles"), Strings.count(p.files - p.photoIds.count, .file, l)))
+        }
+        if let f = p.foldersCount, choice.kind == .archive { parts.append(Strings.count(f, .folder, l)) }
         if p.writesMetadata == true { parts.append(library.tr("withTimePlace")) }
         return parts.joined(separator: " · ")
     }
@@ -173,7 +183,7 @@ struct StepExport: View {
                     Spacer()
                     // Cancel next to the progress (M12e, #20); files already copied stay, nothing else changes.
                     Button(library.tr("cancelExport"), role: .cancel) { cancelled = true; library.stopJob() }
-                        .buttonStyle(.glass)
+                        .buttonStyle(.bordered)
                         .disabled(cancelled)
                 }
             } else if started && cancelled {
@@ -196,12 +206,12 @@ struct StepExport: View {
                 HStack(spacing: 12) {
                     Label(library.tr(last.ok ? "exportFinished" : "exportProblems"),
                           systemImage: last.ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(last.ok ? .green : .orange).font(.headline)
+                        .foregroundStyle(last.ok ? StatusColor.keptText : StatusColor.lookText).font(.headline)
                     Spacer()
                     // "Open Folder" is the path's primary button now; Google Photos stays a secondary link.
                     if choice.kind == .googlePhotos {
                         Button(library.tr("openGooglePhotos")) { NSWorkspace.shared.open(URL(string: "https://photos.google.com/")!) }
-                            .buttonStyle(.glass)
+                            .buttonStyle(.bordered)
                     }
                 }
                 if last.ok { Text(library.tr("afterExport")).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }

@@ -4,7 +4,8 @@ import CuratorCore
 // The error banner (M12e, UX audit #8): one component for every error the owner sees. A human sentence (from
 // `humanError`, CuratorCore), the raw text behind a "Details" disclosure, Try Again when there is an action to
 // repeat, and Dismiss. It stays until dismissed (no timer: an error must not vanish before it is read), and it
-// is announced to VoiceOver when it appears.
+// is announced to VoiceOver when it appears. Short, non-error messages use `.pausingAutoDismiss` (UndoToast.swift),
+// which never removes them while hovered or while VoiceOver runs (A11).
 
 /// An error on screen, with the action that failed (for Try Again).
 struct ErrorBannerInfo: Identifiable, Equatable {
@@ -55,8 +56,14 @@ struct ErrorBanner: View {
             }
             .frame(maxWidth: 520, alignment: .leading)
             if let retry {
-                Button(library.tr("tryAgain")) { dismiss?(); retry() }
-                    .buttonStyle(.glass)
+                // Glass only on the floating banner; inside a card the button is bordered (no glass in content).
+                if floating {
+                    Button(library.tr("tryAgain")) { dismiss?(); retry() }
+                        .buttonStyle(.glass)
+                } else {
+                    Button(library.tr("tryAgain")) { dismiss?(); retry() }
+                        .buttonStyle(.bordered)
+                }
             }
             if let dismiss {
                 Button { dismiss() } label: { Image(systemName: "xmark") }

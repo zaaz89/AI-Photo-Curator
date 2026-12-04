@@ -1,5 +1,5 @@
 # Design-token ratchet baseline (scripts/check-design-tokens.sh). Counts may only go down.
-padding=108
-cornerRadius=26
-fontSystemSize=5
+padding=102
+cornerRadius=22
+fontSystemSize=4
 animationCurve=0

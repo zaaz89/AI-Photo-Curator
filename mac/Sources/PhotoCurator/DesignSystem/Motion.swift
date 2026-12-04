@@ -21,7 +21,8 @@ enum Motion {
     static var fade: Animation { animation(for: MotionToken.fade.curve) }
     /// The one-off scan sweep.
     static var sweep: Animation { animation(for: MotionToken.sweep.curve) }
-    /// Slow background drift, repeating. Only start it when Reduce Motion is off.
+    /// Slow background drift, repeating. Only start it when Reduce Motion is off. (Nothing uses it since the
+    /// stage backdrop became static; kept so the token set stays complete.)
     static var ambient: Animation { animation(for: MotionToken.ambient.curve).repeatForever(autoreverses: true) }
 
     /// The animation for a motion, respecting Reduce Motion (nil means: change without animation).
@@ -33,7 +34,8 @@ enum Motion {
 
     static func animation(for curve: MotionCurve) -> Animation {
         switch curve {
-        case let .spring(response, damping): Animation.spring(response: response, dampingFraction: damping)
+        case let .spring(duration, bounce): Animation.spring(duration: duration, bounce: bounce)
+        case let .smooth(duration): Animation.smooth(duration: duration)
         case let .snappy(duration): Animation.snappy(duration: duration)
         case let .easeInOut(duration): Animation.easeInOut(duration: duration)
         case let .easeOut(duration): Animation.easeOut(duration: duration)

@@ -219,7 +219,7 @@ enum SelectionView: String, CaseIterable, Identifiable {
         case .search: return searchResult?.results.count ?? 0
         }
     }
-    /// Photos not analysed yet (no focus data) shimmer while a job runs.
+    /// Photos not analysed yet (no focus data) carry a static scrim in the grid while a job runs.
     func isPending(_ p: Photo) -> Bool { job.running && !p.isVideo && p.focus == nil }
 
     // MARK: selection
@@ -1127,8 +1127,9 @@ enum SelectionView: String, CaseIterable, Identifiable {
 
     // MARK: questions (station 3)
 
-    /// The question review runs for the path: when it ends, the questions count as answered.
-    private var questionReview = false
+    /// The question review runs for the path: when it ends, the questions count as answered. Read by the quick
+    /// review, which hides its filter picker meanwhile (R3: another filter's queue must not answer the questions).
+    private(set) var questionReview = false
 
     /// The open questions (M14c): moments without a clear best frame go to Survey, the "Have a look" photos that
     /// are not frames of those moments to the single review afterwards (time order).

@@ -618,6 +618,20 @@ struct SortingStage: View {
             .onTapGesture { tapped(p, scene) }
             .accessibilityAction { tapped(p, scene) }
             .accessibilityAction(named: library.tr("quickLook")) { preview(p.id, scene) }
+            .accessibilityActions { if stage.settled { albumActions(p, scene) } }
+    }
+
+    /// VoiceOver actions once the stage has settled (A2): a photo in the album can be left out, a photo in a
+    /// tray (left out, stacked) put back. "Have a look" photos are decided in their tray, which the tap opens.
+    @ViewBuilder private func albumActions(_ p: Photo, _ scene: StageScene) -> some View {
+        switch scene.places[p.id] {
+        case .album?:
+            Button(library.tr("leaveOut")) { library.offerUndo(.leaveOut, count: library.setInAlbum([p.id], false)) }
+        case .tray(let v, _)? where v != .check:
+            Button(library.tr("putBack")) { library.offerUndo(.putBack, count: library.setInAlbum([p.id], true)) }
+        default:
+            EmptyView()
+        }
     }
 
     /// A tray photo opens its tray, a photo to check opens "Have a look"; any other album photo is previewed in
@@ -684,23 +698,24 @@ struct StageGeometry {
 let stageColors: [Color] = [Color(red: 0.42, green: 0.36, blue: 1.0), Color(red: 0.0, green: 0.72, blue: 0.95),
                             Color(red: 0.98, green: 0.36, blue: 0.62), Color(red: 1.0, green: 0.62, blue: 0.2)]
 
+/// The stage's backdrop: a calm, static, neutral dark surface, so photos are judged in true colour (no coloured
+/// glows behind them, nothing drifting, no blur filter to re-rasterise). A faint top-to-bottom shading keeps it from
+/// looking flat; with Reduce Transparency or Increase Contrast it is one solid colour. Always opaque.
 struct StageBackground: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var move = false
+    static let base = Color(red: 0.07, green: 0.07, blue: 0.08)
     var body: some View {
-        ZStack {
-            Color(red: 0.05, green: 0.05, blue: 0.08)
-            ForEach(0..<4, id: \.self) { i in
-                Circle().fill(stageColors[i].opacity(StageInk.glowOpacity(contrast)))
-                    .frame(width: 560, height: 560)
-                    .offset(x: (move ? 1 : -1) * CGFloat([260, -320, 180, -120][i]),
-                            y: (move ? -1 : 1) * CGFloat([140, 90, -200, 220][i]))
-                    .blur(radius: 120)
+        Group {
+            if reduceTransparency || contrast == .increased {
+                Self.base
+            } else {
+                LinearGradient(colors: [Color(red: 0.11, green: 0.11, blue: 0.12), Self.base],
+                               startPoint: .top, endPoint: .bottom)
             }
         }
-        .onAppear { if !reduceMotion { withAnimation(Motion.ambient) { move = true } } }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }
 
@@ -740,6 +755,7 @@ private struct StageTile: View {
     var focused = false
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var corner: CGFloat { min(12, size.height * 0.12) }
 
@@ -808,7 +824,7 @@ private struct StageTile: View {
             }
         }
         .shadow(color: .black.opacity(lifted ? 0.6 : 0.3), radius: lifted ? 16 : 6, y: lifted ? 10 : 3)
-        .scaleEffect(lifted ? 1.08 : 1)
+        .scaleEffect(lifted && !reduceMotion ? 1.08 : 1)
         .accessibilityElement()
         .accessibilityLabel(stageTileAccessibilityLabel(photo, verdict: verdict, stacked: stacked, lang)
                             + (analysing ? ", " + Strings.text("m14c_analysingPhoto", lang) : ""))
@@ -928,6 +944,12 @@ private struct StageGrid: View {
             .accessibilityHint(library.tr("stageTileHint"))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { activate(p, verdict) }
+            .accessibilityActions {
+                // Every photo here is in the album; once the stage has settled VoiceOver can leave it out (A2).
+                if stage.settled {
+                    Button(library.tr("leaveOut")) { library.offerUndo(.leaveOut, count: library.setInAlbum([p.id], false)) }
+                }
+            }
     }
 }
 

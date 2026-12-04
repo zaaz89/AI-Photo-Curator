@@ -41,6 +41,7 @@ struct SettingsPage: View {
                            in: Double(EngineSettings.gpuShareRange.lowerBound)...Double(EngineSettings.gpuShareRange.upperBound),
                            step: 5) { editing in if !editing { saveShare() } }
                         .frame(minWidth: 180)
+                        .accessibilityLabel(Text(library.tr("gpuShare")))
                         .accessibilityValue(String(format: library.tr("gpuShareValue"), currentShare))
                     Text(String(format: library.tr("gpuShareValue"), currentShare))
                         .monospacedDigit().frame(minWidth: 92, alignment: .trailing)
@@ -118,12 +119,17 @@ struct SettingsPage: View {
         Section {
             ForEach(Self.weightKeys, id: \.self) { k in
                 LabeledContent(library.tr("w_" + k)) {
+                    let value = Int(weights[k] ?? Double(library.settings?.keeperWeights[k] ?? 0))
                     HStack {
                         Slider(value: Binding(get: { weights[k] ?? Double(library.settings?.keeperWeights[k] ?? 0) },
                                               set: { weights[k] = $0 }),
                                in: 0...100, step: 5) { editing in if !editing { saveWeights() } }
-                        Text("\(Int(weights[k] ?? Double(library.settings?.keeperWeights[k] ?? 0)))")
+                            // A15: LabeledContent does not reliably name a nested slider for VoiceOver.
+                            .accessibilityLabel(Text(library.tr("w_" + k)))
+                            .accessibilityValue(String(value) + " %")
+                        Text("\(value)")
                             .monospacedDigit().frame(width: 32, alignment: .trailing)
+                            .accessibilityHidden(true)
                     }
                 }
             }

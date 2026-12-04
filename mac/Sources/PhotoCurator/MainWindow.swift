@@ -18,7 +18,8 @@ struct MainWindow: View {
             DetailPage()
                 .id(pageKey)
                 .transition(.opacity)
-                .motionAnimation(.settle, value: pageKey)
+                // A page change cross-fades (no spring, so nothing else changed with it bounces).
+                .motionAnimation(.fade, value: pageKey)
                 .navigationTitle(title)
                 .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
@@ -30,6 +31,8 @@ struct MainWindow: View {
                                                 set: { showInspector = $0 })) {
                     InspectorView().inspectorColumnWidth(min: 260, ideal: 300, max: 380)
                 }
+                // F8: the animations sit on the overlays they belong to, not on the whole page, so a grid or
+                // inspector change in the same transaction does not spring along.
                 .overlay(alignment: .bottom) {
                     VStack(spacing: Space.m) {
                         UndoToast()
@@ -41,27 +44,31 @@ struct MainWindow: View {
                     }
                     // Above the path's primary bar, never on top of it.
                     .padding(.bottom, library.destination == .journey ? JourneyLayout.barHeight : 0)
+                    .motionAnimation(.arrive, value: library.selection.count > 1)
                 }
                 .overlay(alignment: .top) {
                     VStack(spacing: Space.m) {
                         ErrorBannerHost()
                         MessageBanner()
                     }
+                    .motionAnimation(.arrive, value: library.errorBanner)
                 }
-                .motionAnimation(.arrive, value: library.errorBanner)
-                .motionAnimation(.arrive, value: library.selection.count > 1)
                 .sheet(isPresented: $newEvent) { NewEventSheet() }
                 .quickLookPreview($library.quickLookURL, in: library.quickLookItems)
         }
         // Under the quick review nothing else takes keys or clicks (a hidden page would act on its own photos).
         .disabled(library.reviewFilter != nil)
-        .overlay { AIGlow(active: library.job.running && library.job.phase.isAI) }
         .overlay {
-            if let f = library.reviewFilter {
-                QuickReviewView(filter: f).transition(.opacity)
+            // Quick Review arrives from slightly smaller (0.96) and fades in, `arrive` motion; a plain cross-fade
+            // under Reduce Motion. Only this overlay animates, not the window behind it (F8).
+            ZStack {
+                if let f = library.reviewFilter {
+                    QuickReviewView(filter: f)
+                        .motionTransition(.scale(scale: 0.96).combined(with: .opacity))
+                }
             }
+            .motionAnimation(.arrive, value: library.reviewFilter != nil)
         }
-        .motionAnimation(.settle, value: library.reviewFilter)
         // M12f: a light haptic on keep / leave out / compare pick (Force Touch trackpads; nothing elsewhere).
         .sensoryFeedback(trigger: library.decisionPulse) { _, new in new.tick == 0 ? nil : new.kind.sensory }
         // M12f first run: once, skippable; "Create an Album" makes a new album after this sheet has closed.
@@ -70,6 +77,8 @@ struct MainWindow: View {
             FirstRunView(wantsNewAlbum: $firstRunNewAlbum)
         }
         .removeAlbumConfirmation()
+        // A4: VoiceOver hears each analysis phase once and the end of the analysis.
+        .analysisAnnouncements()
         .onAppear {
             if FirstRun.shouldShow(seen: UserDefaults.standard.bool(forKey: FirstRun.seenKey)) { library.firstRunPage = .what }
         }
@@ -313,8 +322,9 @@ struct AlbumRow: View {
                 .clipShape(.rect(cornerRadius: Radius.small))
             VStack(alignment: .leading, spacing: Space.xxs) {
                 Text(trip.name).font(TypeRole.body.weight(.medium)).lineLimit(1)
+                // Prose, not a number: a cross-fade, not rolling letters (F14).
                 Text(status).font(TypeRole.caption).foregroundStyle(statusStyle(journey)).lineLimit(1)
-                    .contentTransition(.numericText())
+                    .contentTransition(.opacity)
             }
             Spacer(minLength: 0)
             if let p = journey?.ringProgress {
@@ -325,7 +335,7 @@ struct AlbumRow: View {
             }
         }
         .padding(.vertical, Space.xxs)
-        .motionAnimation(.settle, value: status)
+        .motionAnimation(.fade, value: status)
         .motionAnimation(.quick, value: journey?.ringProgress == nil)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(trip.name + ", " + status)
@@ -444,11 +454,9 @@ struct MessageBanner: View {
                 .glassEffect(.regular, in: .capsule)
                 .padding(.top, 10)
                 .motionTransition(.move(edge: .top).combined(with: .opacity))
-                .task(id: m) {
-                    AccessibilityNotification.Announcement(m).post()
-                    try? await Task.sleep(for: .seconds(4))
-                    withMotion(.fade) { library.message = nil }
-                }
+                .task(id: m) { AccessibilityNotification.Announcement(m).post() }
+                // A11: stays while the pointer is on it or VoiceOver runs.
+                .pausingAutoDismiss(id: m, after: 6) { withMotion(.fade) { library.message = nil } }
         }
     }
 }

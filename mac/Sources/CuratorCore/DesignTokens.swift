@@ -36,16 +36,21 @@ public enum RadiusScale {
     public static let all: [Double] = [small, medium, large, card, hero]
 }
 
-/// How a motion moves, independent of SwiftUI.
+/// How a motion moves, independent of SwiftUI. Springs use SwiftUI's duration/bounce vocabulary (macOS 14+):
+/// `spring(duration:bounce:)`, `smooth` (no bounce) and `snappy` (a little bounce); see `Motion.animation(for:)`.
 public enum MotionCurve: Equatable, Sendable {
-    case spring(response: Double, dampingFraction: Double)
+    /// `Animation.spring(duration:bounce:)`: bounce 0 is critically damped, 0.15 a small, visible overshoot.
+    case spring(duration: Double, bounce: Double)
+    /// `Animation.smooth(duration:)`: a spring with no bounce.
+    case smooth(duration: Double)
+    /// `Animation.snappy(duration:)`: a quick spring with a small bounce.
     case snappy(duration: Double)
     case easeInOut(duration: Double)
     case easeOut(duration: Double)
 
     public var isSpring: Bool {
         switch self {
-        case .spring, .snappy: true
+        case .spring, .smooth, .snappy: true
         case .easeInOut, .easeOut: false
         }
     }
@@ -72,10 +77,10 @@ public enum MotionToken: String, CaseIterable, Sendable {
 
     public var curve: MotionCurve {
         switch self {
-        case .arrive: .spring(response: 0.45, dampingFraction: 0.82)
-        case .settle: .spring(response: 0.6, dampingFraction: 0.9)
-        case .drop: .spring(response: 0.55, dampingFraction: 0.72)
-        case .stack: .spring(response: 0.5, dampingFraction: 0.85)
+        case .arrive: .spring(duration: 0.45, bounce: 0.15)
+        case .settle: .smooth(duration: 0.5)
+        case .drop: .smooth(duration: 0.45)          // falls away without bouncing back
+        case .stack: .snappy(duration: 0.4)
         case .quick: .snappy(duration: 0.2)
         case .fade: .easeInOut(duration: 0.2)
         case .sweep: .easeInOut(duration: 0.55)

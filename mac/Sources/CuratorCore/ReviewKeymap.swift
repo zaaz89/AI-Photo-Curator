@@ -74,6 +74,8 @@ public enum ReviewKeymap {
             case .returnKey: return .confirm
             case .right: return .focusNext
             case .left: return .focusPrevious
+            // Tab is "next face" only while zoomed (the view lets it pass otherwise, so Full Keyboard Access can
+            // move between the buttons); N works always.
             case .tab: return .nextFace
             case .delete: return .back
             case .space: return .zoomHold
@@ -86,6 +88,7 @@ public enum ReviewKeymap {
                 case "f": return .favourite
                 case "s": return .skip
                 case "z": return .zoom
+                case "n": return .nextFace
                 case "?", "/": return .keys
                 default: return nil
                 }
@@ -160,7 +163,7 @@ public enum ReviewKeymap {
                     Entry(keys: "X", command: .leaveOut, textKey: "keyLeaveOutFocused"),
                     Entry(keys: "Z", command: .zoom, textKey: "keyZoomSurvey"),
                     Entry(keys: "␣ (hold)", command: .zoomHold, textKey: "keyZoomHold"),
-                    Entry(keys: "⇥", command: .nextFace, textKey: "keyNextFace"),
+                    Entry(keys: "N", command: .nextFace, textKey: "keyNextFace"),
                     Entry(keys: "⌫  ⌘Z", command: .back, textKey: "keyBackMoment"),
                     Entry(keys: "F", command: .favourite, textKey: "keyFavourite"),
                     Entry(keys: "S", command: .skip, textKey: "keySkipMoment"),

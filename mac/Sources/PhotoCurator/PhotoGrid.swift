@@ -23,13 +23,7 @@ struct PhotoGrid: View {
                                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columns),
                                               spacing: spacing) {
                                         ForEach(section.photos) { photo in
-                                            PhotoTile(photo: photo, selected: library.selection.contains(photo.id),
-                                                      isCursor: library.cursorId == photo.id,
-                                                      side: library.tileSize)
-                                                .frame(height: library.tileSize)
-                                                .id(photo.id)
-                                                .onTapGesture { tap(photo) }
-                                                .contextMenu { TileMenu(photo: photo) }
+                                            tile(photo)
                                         }
                                     }
                                     .padding(.horizontal, padding)
@@ -99,6 +93,35 @@ struct PhotoGrid: View {
         }
     }
 
+    /// One tile. The tile itself gets plain values only (no `LibraryModel`), so it is re-evaluated when its own
+    /// photo or state changes, not on every job-progress tick (audit F1). Clicks, the context menu and the
+    /// VoiceOver actions are attached here and act on this tile's photo, never on the current selection (A2).
+    func tile(_ photo: Photo) -> some View {
+        let inAlbum = photo.goesToAlbumDespiteFocus
+        return PhotoTile(photo: photo, selected: library.selection.contains(photo.id),
+                         isCursor: library.cursorId == photo.id,
+                         side: library.tileSize,
+                         pending: library.isPending(photo),
+                         dimmed: photo.rejected && library.destination != .leftOut,
+                         lang: library.lang)
+            .equatable()
+            .frame(height: library.tileSize)
+            .id(photo.id)
+            .onTapGesture { tap(photo) }
+            .contextMenu { TileMenu(photo: photo) }
+            .accessibilityAction { library.click(photo, modifiers: []) }
+            .accessibilityAction(named: Text(library.tr(inAlbum ? "leaveOut" : "keep"))) {
+                library.offerUndo(inAlbum ? .leaveOut : .putBack, count: library.setInAlbum([photo.id], !inAlbum))
+            }
+            .accessibilityAction(named: Text(library.tr(photo.favorite ? "unfavourite" : "favourite"))) {
+                library.mark([photo], ["favorite": .bool(!photo.favorite)], name: library.tr("favourite"))
+            }
+            .accessibilityAction(named: Text(library.tr("quickLook"))) {
+                library.click(photo, modifiers: [])
+                if library.quickLookURL == nil { library.toggleQuickLook() }
+            }
+    }
+
     func columnCount(_ width: CGFloat) -> Int {
         max(1, Int((width - 2 * padding + spacing) / (library.tileSize + spacing)))
     }
@@ -156,35 +179,46 @@ struct SectionHeader: View {
     }
 }
 
-struct PhotoTile: View {
-    @EnvironmentObject var library: LibraryModel
+/// One photo in the grid. Plain values in, no `LibraryModel` (audit F1): a model change re-evaluates a tile only
+/// when one of these values changes (`.equatable()` at the call site). Actions are attached by `PhotoGrid.tile`.
+struct PhotoTile: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let photo: Photo
     let selected: Bool
     let isCursor: Bool
     let side: CGFloat
+    /// Not analysed yet while a job runs: a static light scrim (no per-tile animation).
+    let pending: Bool
+    /// Left out, shown outside the Left Out view: dimmed, with a minus badge so the state is not opacity-only.
+    let dimmed: Bool
+    let lang: Lang
+
+    nonisolated static func == (a: PhotoTile, b: PhotoTile) -> Bool {
+        a.photo == b.photo && a.selected == b.selected && a.isCursor == b.isCursor && a.side == b.side
+            && a.pending == b.pending && a.dimmed == b.dimmed && a.lang == b.lang
+    }
 
     var body: some View {
         Thumbnail(url: photo.fileURL, side: side)
-            .opacity(photo.rejected && library.destination != .leftOut ? 0.4 : 1)
-            .overlay { if library.isPending(photo) { Shimmer(reduceMotion: reduceMotion) } }
-            .clipShape(.rect(cornerRadius: 8))
+            .opacity(dimmed ? 0.4 : 1)
+            .overlay { if pending { Rectangle().fill(.white.opacity(0.12)).allowsHitTesting(false) } }
+            .clipShape(.rect(cornerRadius: Radius.small))
             .overlay(alignment: .topLeading) { badges.padding(7) }
             .overlay(alignment: .topTrailing) {
                 if photo.favorite {
-                    Image(systemName: "heart.fill").foregroundStyle(.white).shadow(color: .black.opacity(0.5), radius: 3).padding(8)
+                    Image(systemName: "heart.fill").foregroundStyle(.white).shadow(color: .black.opacity(0.5), radius: 3).padding(Space.m)
                         .motionTransition(.scale.combined(with: .opacity))
                 }
             }
             .overlay(alignment: .bottomTrailing) {
                 if photo.isVideo {
                     Label(duration, systemImage: "play.fill").font(.caption2.weight(.semibold)).labelStyle(.titleAndIcon)
-                        .padding(.horizontal, 6).padding(.vertical, 3)
+                        .padding(.horizontal, Space.s).padding(.vertical, 3)
                         .background(.black.opacity(0.55), in: .capsule).foregroundStyle(.white).padding(7)
                 }
             }
             .overlay {
-                RoundedRectangle(cornerRadius: 8)
+                RoundedRectangle(cornerRadius: Radius.small)
                     .strokeBorder(Color.accentColor, lineWidth: selected ? 4 : (isCursor ? 2 : 0))
             }
             .animation(Motion.animation(.quick, reduceMotion: reduceMotion), value: photo.favorite)
@@ -193,15 +227,22 @@ struct PhotoTile: View {
             .accessibilityElement()
             .accessibilityLabel(accessibilityText)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { library.click(photo, modifiers: []) }
     }
 
+    func tr(_ key: String) -> String { Strings.text(key, lang) }
+
     @ViewBuilder var badges: some View {
-        let auto = autoBadge(photo, library.lang)
-        HStack(spacing: 4) {
+        let auto = autoBadge(photo, lang)
+        HStack(spacing: Space.xs) {
+            // Left out (A20): a shape, not only the dimming.
+            if dimmed {
+                Image(systemName: "minus").font(.caption2.weight(.bold)).padding(Space.xs)
+                    .background(.black.opacity(0.55), in: .circle).foregroundStyle(.white)
+                    .help(tr("leftOut"))
+            }
             if let tier = photo.focus?.tier, tier != "sharp", !photo.isVideo {
-                Text(library.tr("tier_" + tier)).font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 6).padding(.vertical, 2)
+                Text(tr("tier_" + tier)).font(.caption2.weight(.semibold))
+                    .padding(.horizontal, Space.s).padding(.vertical, Space.xxs)
                     .background(tier == "blurry" ? StatusColor.removedFill : StatusColor.look, in: .capsule)
                     .foregroundStyle(tier == "blurry" ? StatusColor.onRemoved : StatusColor.onLook)
                     .help(auto?.kind == .blurry ? auto?.reason ?? "" : "")
@@ -218,14 +259,14 @@ struct PhotoTile: View {
                     .help(auto.reason)
             }
             if (photo.faces?.eyesClosed ?? 0) > 0 {
-                Image(systemName: "eye.slash.fill").font(.caption2).padding(4)
+                Image(systemName: "eye.slash.fill").font(.caption2).padding(Space.xs)
                     .background(StatusColor.look, in: .circle).foregroundStyle(StatusColor.onLook)
-                    .help(library.tr("eyesClosed"))
+                    .help(tr("eyesClosed"))
             }
             if photo.duplicate?.keeper == false {
-                Image(systemName: "square.stack.3d.up.fill").font(.caption2).padding(4)
+                Image(systemName: "square.stack.3d.up.fill").font(.caption2).padding(Space.xs)
                     .background(.black.opacity(0.55), in: .circle).foregroundStyle(.white)
-                    .help(library.tr("extraFrame"))
+                    .help(tr("extraFrame"))
             }
         }
     }
@@ -237,30 +278,9 @@ struct PhotoTile: View {
 
     /// File, time, owner and every status the badges show (CuratorCore, tested), so colour is not the only cue.
     var accessibilityText: String {
-        let base = gridTileAccessibilityLabel(photo, library.lang)
-        guard let auto = autoBadge(photo, library.lang) else { return base }
+        let base = gridTileAccessibilityLabel(photo, lang)
+        guard let auto = autoBadge(photo, lang) else { return base }
         return base + ", " + auto.reason
-    }
-}
-
-/// A light sweep over photos the engine is still analysing.
-struct Shimmer: View {
-    let reduceMotion: Bool
-    var body: some View {
-        if reduceMotion {
-            Rectangle().fill(.white.opacity(0.12))
-        } else {
-            TimelineView(.animation) { ctx in
-                let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-                GeometryReader { g in
-                    LinearGradient(colors: [.clear, .white.opacity(0.28), .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: g.size.width * 0.6)
-                        .offset(x: (g.size.width * 1.6) * t - g.size.width * 0.6)
-                        .blendMode(.plusLighter)
-                }
-            }
-            .allowsHitTesting(false)
-        }
     }
 }
 
