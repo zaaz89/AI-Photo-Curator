@@ -213,9 +213,24 @@ struct SurveyView: View {
             VStack(spacing: Space.l) {
                 if photos.indices.contains(i) {
                     let p = photos[i]
-                    hero(m, photo: p, index: i, count: photos.count,
-                         box: CGSize(width: g.size.width, height: heroHeight))
-                        .frame(width: g.size.width, height: heroHeight)
+                    let r = m.recommended.flatMap { id in photos.firstIndex { $0.id == id } }
+                    if let r, r != i, g.size.width >= CompareMetrics.pairMinWidth {
+                        // M15c refinement: looking at another frame shows it next to the suggestion, both large,
+                        // zoomed together, so the difference is seen, not remembered.
+                        let half = (g.size.width - Space.l) / 2
+                        HStack(spacing: Space.l) {
+                            hero(m, photo: photos[r], index: r, count: photos.count,
+                                 box: CGSize(width: half, height: heroHeight))
+                                .frame(width: half, height: heroHeight)
+                            hero(m, photo: p, index: i, count: photos.count,
+                                 box: CGSize(width: half, height: heroHeight), focusRing: true)
+                                .frame(width: half, height: heroHeight)
+                        }
+                    } else {
+                        hero(m, photo: p, index: i, count: photos.count,
+                             box: CGSize(width: g.size.width, height: heroHeight))
+                            .frame(width: g.size.width, height: heroHeight)
+                    }
                     heroInfo(photo: p, index: i,
                              chips: chips.indices.contains(i) ? chips[i] : [],
                              faces: f.people > 0 ? f.strip(frame: i).compactMap { $0 } : [])
@@ -233,7 +248,7 @@ struct SurveyView: View {
     }
 
     /// The large frame: the whole photo, fitted; Z, Space (hold), a pinch or a double-click zoom it.
-    func hero(_ m: SurveyMoment, photo p: Photo, index i: Int, count: Int, box: CGSize) -> some View {
+    func hero(_ m: SurveyMoment, photo p: Photo, index i: Int, count: Int, box: CGSize, focusRing: Bool = false) -> some View {
         let ratio = SurveyFrame.ratio(p)
         let width = min(box.width, box.height * CGFloat(ratio))
         let height = width / CGFloat(ratio)
@@ -246,7 +261,8 @@ struct SurveyView: View {
             .frame(width: width, height: height)
             .overlay {
                 RoundedRectangle(cornerRadius: Radius.medium)
-                    .strokeBorder(keeper ? StatusColor.kept : Color.clear, lineWidth: 2)
+                    .strokeBorder(focusRing ? StatusColor.accent : (keeper ? StatusColor.kept : Color.clear),
+                                  lineWidth: focusRing ? 3 : 2)
             }
             .overlay(alignment: .topLeading) {
                 CompareBadges(number: i + 1, recommended: p.id == m.recommended).padding(Space.m)
@@ -833,6 +849,8 @@ enum CompareMetrics {
     /// The line under the large frame (chips, faces, Keep Only This).
     static let infoHeight: CGFloat = Space.giant
     static let face: CGFloat = Space.xxxl + Space.l
+    /// From this width a frame other than the suggestion is shown next to it (two large photos).
+    static let pairMinWidth: CGFloat = Space.giant * 18
 }
 
 /// "3" and "Suggested" in the corner of a frame.

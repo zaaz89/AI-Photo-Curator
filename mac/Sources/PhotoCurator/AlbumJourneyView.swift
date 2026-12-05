@@ -7,9 +7,20 @@ import SwiftUI
 // top and ONE primary button at the bottom. Where the album is comes from `AlbumJourney` (CuratorCore, pure and
 // tested); this file only draws it. See notes/m14a-journey.md and notes/m15-apple-polish.md.
 
+/// The floating glass layer's measures (M15 3A). The rail floats at the top, the primary bar at the bottom; the step
+/// under them fills the window and its scroll content passes beneath both (safe-area padding, not a layout gap).
 enum JourneyLayout {
-    /// Height of the primary bar; toasts and the selection bar float above it.
-    static let barHeight: CGFloat = 84
+    /// Minimum height of the floating primary bar (a glass capsule; the status line, its hint and the button).
+    static let barHeight: CGFloat = 64
+    /// Gap between the floating layer and the window's bottom edge (and between its pieces and the side edges).
+    static let barMargin: CGFloat = Space.xl
+    /// The primary bar's widest: centred and calm on wide windows, never a full-width strip.
+    static let barMaxWidth: CGFloat = 760
+    /// Bottom safe-area padding of content under the floating layer: the bar, its margin and some air, so the last
+    /// row scrolls clear of the glass. Photo grids use it too (room for the selection bar).
+    static let contentClearance: CGFloat = barHeight + barMargin + Space.l
+    /// The rail's height before it has been measured (it follows the text size).
+    static let railEstimate: CGFloat = 44
 }
 
 /// The album's path: rail, the step on screen, the primary bar.
@@ -20,8 +31,8 @@ struct AlbumJourneyView: View {
     @State private var lastShown: JourneyStation = .analysis
     /// The step whose completion moment plays (≤ 0.6 s, never blocks).
     @State private var completing: JourneyStation?
-    /// The album's folders in a sheet (Folders in the primary bar, once the analysis has started).
-    @State private var showFolders = false
+    /// The floating rail's measured height: the step's top safe area (the step scrolls under the rail).
+    @State private var railHeight = JourneyLayout.railEstimate
 
     /// The album and its current step, so a change of album never plays a completion moment.
     struct Key: Equatable { let trip: String?; let station: JourneyStation }
@@ -32,20 +43,27 @@ struct AlbumJourneyView: View {
         let forward = shown >= lastShown
         // F3: before the analysis has started (or with no folder left) the Analysis step is where folders go.
         let adding = journey.input.folders == 0 || !journey.input.started
-        VStack(spacing: 0) {
+        // M15 3A: one floating glass layer. The step fills the window edge to edge; the rail floats over its top and
+        // the primary bar (in `FloatingControls`, MainWindow.swift) over its bottom. Scrolling steps pass under both
+        // and under the toolbar; the Sorting Stage lays out between them (it reads the safe area) and its dark
+        // backdrop runs on under the bar. Not clipped: a clip would stop the content at the toolbar's edge.
+        ZStack {
+            station(shown, adding: adding)
+                .id("\(shown.rawValue)-\(adding)")
+                .motionTransition(.asymmetric(
+                    insertion: .offset(x: forward ? 56 : -56).combined(with: .opacity),
+                    removal: .offset(x: forward ? -56 : 56).combined(with: .opacity)))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(shown == .analysis && !adding ? StageBackground.base : Color.clear, ignoresSafeAreaEdges: .bottom)
+        .safeAreaPadding(.top, railHeight + Space.m + Space.m)
+        .safeAreaPadding(.bottom, JourneyLayout.contentClearance)
+        // The content softens into the bar zone as it scrolls under the glass (never on photos at rest).
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        .overlay(alignment: .top) {
             JourneyRail(journey: journey, shown: shown, completing: completing)
+                .onGeometryChange(for: CGFloat.self) { proxy in proxy.size.height } action: { h in railHeight = h }
                 .padding(.top, Space.m)
-                .padding(.bottom, Space.m)
-            ZStack {
-                station(shown, adding: adding)
-                    .id("\(shown.rawValue)-\(adding)")
-                    .motionTransition(.asymmetric(
-                        insertion: .offset(x: forward ? 56 : -56).combined(with: .opacity),
-                        removal: .offset(x: forward ? -56 : 56).combined(with: .opacity)))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            JourneyPrimaryBar(journey: journey, shown: shown, showFolders: $showFolders)
         }
         .motionAnimation(.settle, value: shown)
         .motionAnimation(.settle, value: adding)
@@ -64,8 +82,6 @@ struct AlbumJourneyView: View {
                 if completing == last { withMotion(.fade, reduceMotion: reduceMotion) { completing = nil } }
             }
         }
-        .onChange(of: library.shownTrip) { _, _ in showFolders = false }
-        .sheet(isPresented: $showFolders) { FoldersSheet() }
     }
 
     @ViewBuilder func station(_ s: JourneyStation, adding: Bool) -> some View {
@@ -180,21 +196,28 @@ private struct CompletionRing: View {
 /// The one primary button of the album, with what it is about. Its label morphs when the action changes
 /// ("Start" → "Answer 6 questions" → "Export 187 photos" → "Open Folder"). ⌘Return. While something runs and there
 /// is nothing to press, the button is hidden, not disabled (A5), and the bar never repeats the progress (A3).
+/// M15 3A: a floating glass capsule, centred and inset from the window's edges, in the window's one floating layer
+/// (`FloatingControls`): its glass merges with the undo toast's and the selection bar's. The buttons on it are solid
+/// (bordered), never glass on glass.
 struct JourneyPrimaryBar: View {
     @EnvironmentObject var library: LibraryModel
     let journey: AlbumJourney
     let shown: JourneyStation
     @Binding var showFolders: Bool
+    /// The floating layer's glass namespace (`FloatingControls`).
+    let glass: Namespace.ID
 
     var body: some View {
         let title = journey.actionTitle(library.lang)
+        let status = journey.barStatus(library.lang)
         let action = journey.action
         let input = journey.input
         HStack(spacing: Space.l) {
             VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(journey.barStatus(library.lang))
+                Text(status)
                     .font(TypeRole.cardTitle)
-                    .contentTransition(.numericText())
+                    .contentTransition(.opacity)                // prose: a cross-fade, no rolling letters (F14)
+                    .motionAnimation(.fade, value: status)
                 if let why = journey.waitReason(library.lang) ?? hint {
                     Text(why).font(TypeRole.supporting).foregroundStyle(.secondary).lineLimit(2)
                 }
@@ -204,7 +227,7 @@ struct JourneyPrimaryBar: View {
             if shown == .analysis && input.folders > 0 && input.started {
                 // The folders stay reachable after the analysis started (add one more, take one out).
                 Button { showFolders = true } label: { Label(library.tr("journeyFolders"), systemImage: "folder") }
-                    .buttonStyle(.glass).controlSize(.large)
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
                     .help(library.tr("journeyFoldersHelp"))
             }
             if action == .openFolder { moreMenu }
@@ -215,9 +238,10 @@ struct JourneyPrimaryBar: View {
                     } icon: {
                         Image(systemName: journey.actionSymbol).contentTransition(.symbolEffect(.replace))
                     }
-                    .padding(.horizontal, Space.m)
+                    .padding(.horizontal, Space.s)
                 }
-                .buttonStyle(.glassProminent)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
                 .controlSize(.extraLarge)
                 .disabled(!action.isEnabled)
                 .keyboardShortcut(.return, modifiers: .command)
@@ -227,10 +251,12 @@ struct JourneyPrimaryBar: View {
                 .motionTransition(.opacity)
             }
         }
-        .padding(.horizontal, Space.huge).padding(.vertical, Space.l)
+        // Concentric: the trailing inset equals the vertical one, so the button's capsule sits inside the bar's.
+        .padding(.leading, Space.xxxl).padding(.trailing, Space.l).padding(.vertical, Space.m)
         .frame(minHeight: JourneyLayout.barHeight)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .frame(maxWidth: JourneyLayout.barMaxWidth)
+        .glassEffect(.regular, in: .capsule)
+        .glassEffectID("primaryBar", in: glass)
         .motionAnimation(.fade, value: action.isWaiting)
     }
 
@@ -248,7 +274,8 @@ struct JourneyPrimaryBar: View {
         }
         .menuStyle(.button)
         .menuIndicator(.hidden)
-        .buttonStyle(.glass)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
         .controlSize(.extraLarge)
         .fixedSize()
         .help(library.tr("journeyMore"))
@@ -437,9 +464,15 @@ struct QuestionsStation: View {
                         .frame(width: 300, height: 220)
                         .padding(.top, Space.xl)
                     VStack(spacing: Space.s) {
-                        Text(Strings.count(journey.questions, .question, library.lang))
-                            .scaledFont(34, weight: .bold, design: .rounded, relativeTo: .largeTitle)
-                            .contentTransition(.numericText(value: Double(journey.questions)))
+                        // Only the number rolls (F14); the word follows the number's grammar.
+                        let n = journey.questions
+                        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                            Text("\(n)").monospacedDigit()
+                                .contentTransition(.numericText(value: Double(n)))
+                            Text(countWords(Strings.count(n, .question, library.lang), n))
+                        }
+                        .scaledFont(34, weight: .bold, design: .rounded, relativeTo: .largeTitle)
+                        .accessibilityElement(children: .combine)
                         Text(Strings.duration(questionsEstimate(moments: input.openMoments, look: input.haveALook,
                                                                 clocks: input.unsureClocks), library.lang))
                             .font(.title3).foregroundStyle(.secondary)

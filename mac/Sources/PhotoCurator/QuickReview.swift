@@ -1,3 +1,4 @@
+import AppKit
 import CuratorCore
 import SwiftUI
 
@@ -16,8 +17,11 @@ struct QuickReviewView: View {
     @State private var zoom = false
     @State private var showFaces = false
     @State private var showKeys = false
-    /// The last decision, for the direction the photo leaves in (none with Reduce Motion: a cross-fade).
-    @State private var lastAction: ReviewAction?
+    /// Photos leaving the stage after a decision (signature 5), drawn over the next photo until they have gone.
+    @State private var ghosts: [Ghost] = []
+    /// The stage's and the whole review's window frames, for the zoom from and back into a grid tile (signature 1).
+    @State private var stageFrame: CGRect = .zero
+    @State private var rootFrame: CGRect = .zero
     /// What is in the middle of the view at 100% (unit coordinates).
     @State private var zoomCentre = ZoomPoint.centre
     /// Survey on screen (M14c), and where it came from.
@@ -58,19 +62,24 @@ struct QuickReviewView: View {
             if showKeys && survey == nil { KeysCard(context: .single) { showKeys = false } }
         }
         .stageDarkSurface()
+        .onGeometryChange(for: CGRect.self) { proxy in proxy.frame(in: .global) } action: { rect in rootFrame = rect }
         .focusable().focusEffectDisabled().focused($focused)
         // One decision per press: only the down phase, so a held key does not repeat (it would decide photos the
         // owner never saw). Keys the keymap does not know are .ignored and reach VoiceOver and the menus.
         .onKeyPress(phases: .down) { press in handle(press) }
         .onAppear {
-            begin(filter, ids: library.takeReviewSubset()); focused = true
+            begin(filter, ids: library.takeReviewSubset(), startAt: library.takeReviewStart()); focused = true
             openRequestedSurvey()
         }
         .onChange(of: library.surveyRequest) { _, _ in openRequestedSurvey() }
         // In Survey, ⌘Z is Survey's Back (it listens itself).
         .onChange(of: library.reviewUndoRequest) { _, _ in if survey == nil { back() } }
         // Zoom never sticks: a new photo, focus moving away or the app going to the background resets it (#19).
-        .onChange(of: session.current) { _, _ in zoom = false }
+        .onChange(of: session.current) { _, current in
+            zoom = false
+            // A key pressed while the photo was still flying in: the flight gives way to the next photo at once.
+            if let f = library.zoomFlight, f.kind == .open, f.photoId != current { library.zoomFlight = nil }
+        }
         .onChange(of: focused) { _, f in if !f { zoom = false } }
         .onChange(of: scenePhase) { _, _ in zoom = false }
         .onChange(of: library.automationKeyTick) { _, _ in
@@ -160,22 +169,35 @@ struct QuickReviewView: View {
     func stage(_ p: Photo) -> some View {
         // 100% of the original when zoomed (M12d), the whole photo otherwise; drag pans at 100%. Pinch and
         // double-click (R6) change the same zoom as Z; videos keep the whole frame.
-        ZoomablePhoto(url: p.fileURL, ratio: Double(p.width ?? 3) / Double(max(p.height ?? 2, 1)), pixelWidth: p.width,
-                      zoomed: zoom && !p.isVideo, centre: $zoomCentre,
-                      onZoomChange: { on in setZoom(on) })
-            // VoiceOver (#9): who and what is shown, zoom and the last decision as the value, the review's actions.
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(gridTileAccessibilityLabel(p, library.lang))
-            .accessibilityValue(reviewAccessibilityValue(zoomed: zoom && !p.isVideo, flash: nil, library.lang))
-            .accessibilityAddTraits(.isImage)
-            .accessibilityAction(named: Text(library.tr("reviewYes"))) { decide(.keep) }
-            .accessibilityAction(named: Text(library.tr("reviewNo"))) { decide(.leaveOut) }
-            .accessibilityAction(named: Text(library.tr("skip"))) { decide(.skip) }
-            .accessibilityAction(named: Text(library.tr("back"))) { back() }
-            .accessibilityAction(named: Text(library.tr(zoom ? "a11yZoomFit" : "zoomToggle"))) { toggleZoom() }
-            .accessibilityAction(named: Text(library.tr("compare"))) { openSurvey() }
-            .id(p.id)
-            .transition(photoTransition)
+        ZStack {
+            ZoomablePhoto(url: p.fileURL, ratio: ratio(p), pixelWidth: p.width,
+                          zoomed: zoom && !p.isVideo, centre: $zoomCentre,
+                          onZoomChange: { on in setZoom(on) })
+                // VoiceOver (#9): who and what is shown, zoom and the last decision as the value, the review's actions.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(gridTileAccessibilityLabel(p, library.lang))
+                .accessibilityValue(reviewAccessibilityValue(zoomed: zoom && !p.isVideo, flash: nil, library.lang))
+                .accessibilityAddTraits(.isImage)
+                .accessibilityAction(named: Text(library.tr("reviewYes"))) { decide(.keep) }
+                .accessibilityAction(named: Text(library.tr("reviewNo"))) { decide(.leaveOut) }
+                .accessibilityAction(named: Text(library.tr("skip"))) { decide(.skip) }
+                .accessibilityAction(named: Text(library.tr("back"))) { back() }
+                .accessibilityAction(named: Text(library.tr(zoom ? "a11yZoomFit" : "zoomToggle"))) { toggleZoom() }
+                .accessibilityAction(named: Text(library.tr("compare"))) { openSurvey() }
+                // Hidden while it flies in from its grid tile; the flight hands over to it (signature 1).
+                .opacity(awaitingZoom(p) ? 0 : 1)
+                .id(p.id)
+                // The next photo arrives from 0.98 at once; the decided one leaves as a ghost above it (signature 5).
+                // Reduce Motion: a plain cross-fade.
+                .motionTransition(.asymmetric(insertion: .scale(scale: 0.98).combined(with: .opacity), removal: .identity))
+            ForEach(ghosts) { g in
+                DecisionGhost(image: g.image, ratio: g.ratio, action: g.action)
+            }
+        }
+        .onGeometryChange(for: CGRect.self) { proxy in proxy.frame(in: .global) } action: { rect in
+            stageFrame = rect
+            launchOpenZoom()
+        }
         .padding(.horizontal, 22).padding(.vertical, 6)
         .overlay(alignment: .topTrailing) {
             if showFaces, let boxes = mainFaces(p), !boxes.isEmpty {
@@ -236,14 +258,14 @@ struct QuickReviewView: View {
 
     // MARK: actions
 
-    func begin(_ f: ReviewFilter, ids: [Int]?) {
+    func begin(_ f: ReviewFilter, ids: [Int]?, startAt: Int? = nil) {
         // R3: leaving the question queue for another filter (End card, automation, a menu) ends the question
         // review first: its questions count as answered only if that queue was really finished.
         if started && f != filter && library.questionReview { library.reviewClosed(finished: session.finished) }
         filter = f
         let queue = ids ?? reviewQueue(library.photos, filter: f)
         subset = ids != nil
-        let start = ids == nil ? library.reviewBookmark(f) : nil
+        let start = startAt ?? (ids == nil ? library.reviewBookmark(f) : nil)
         session = ReviewSession(queue: queue, startAt: start)
         started = true
         focused = true
@@ -260,11 +282,14 @@ struct QuickReviewView: View {
         // The decision is recorded and the next photo shown at once, so fast or held keys never land twice on
         // the same photo or skip one; the counters in the top bar confirm it (no glyph over the photo).
         let position = session.index + 1, total = session.queue.count
+        // The decided photo leaves in the decision's direction as a ghost (from the image already in memory); the
+        // session moves on in the same instant, so the next key never waits for the motion.
+        let leaving = reduceMotion ? nil : ThumbnailCache.shared.cached(for: p.fileURL, side: 2048)
         withMotion(.quick, reduceMotion: reduceMotion) {
-            lastAction = action
             session.record(action, previous: previous)
             zoom = false
         }
+        if let leaving { addGhost(Ghost(image: leaving, ratio: ratio(p), action: action)) }
         AccessibilityNotification.Announcement(reviewAnnouncement(action, position: position, total: total, library.lang)).post()
         library.setReviewBookmark(filter, session.current)
     }
@@ -273,7 +298,7 @@ struct QuickReviewView: View {
         guard let e = session.back() else { return }
         if e.action != .skip { library.restore(e.photoId, e.previous) }
         library.setReviewBookmark(filter, session.current)
-        lastAction = nil; zoom = false
+        zoom = false
         let name = library.photo(e.photoId)?.filename ?? ""
         AccessibilityNotification.Announcement(String(format: library.tr("a11yBackUndone"), name)).post()
     }
@@ -281,6 +306,7 @@ struct QuickReviewView: View {
     func favourite() { if let p = photo { library.toggleFavourite(p.id) } }
 
     func close() {
+        launchCloseZoom()
         if session.finished { library.setReviewBookmark(filter, nil) }
         library.reviewClosed(finished: session.finished)
         library.reviewFilter = nil
@@ -387,12 +413,57 @@ struct QuickReviewView: View {
         }
     }
 
-    /// The photo leaves in the direction of its key (→ keep, ← leave out); with Reduce Motion, or for a skip or
-    /// Back, it cross-fades.
-    var photoTransition: AnyTransition {
-        guard !reduceMotion, let a = lastAction, a != .skip else { return .opacity }
-        let removal = AnyTransition.opacity.combined(with: .offset(x: a == .keep ? Space.huge : -Space.huge))
-        return .asymmetric(insertion: AnyTransition.scale(scale: 0.98).combined(with: .opacity), removal: removal)
+    // MARK: signature motion (M15 package 3B)
+
+    /// A photo that left the stage after a decision, kept on screen only while it animates away.
+    struct Ghost: Identifiable {
+        let id = UUID()
+        let image: NSImage
+        let ratio: Double
+        let action: ReviewAction
+    }
+
+    /// At most three ghosts at once (held keys); each one is gone after its motion (≤ 0.5 s).
+    func addGhost(_ g: Ghost) {
+        ghosts.append(g)
+        if ghosts.count > 3 { ghosts.removeFirst(ghosts.count - 3) }
+        let id = g.id
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(500))
+            ghosts.removeAll { $0.id == id }
+        }
+    }
+
+    /// Width / height as the stage fits it (the engine's size; 3:2 when unknown).
+    func ratio(_ p: Photo) -> Double { Double(p.width ?? 3) / Double(max(p.height ?? 2, 1)) }
+
+    /// The stage photo waits for its flight from the grid tile (or is under it): hidden so it is not seen twice.
+    func awaitingZoom(_ p: Photo) -> Bool {
+        if library.reviewOpenedFrom == p.id && library.zoomSourceRect != nil { return true }
+        if let f = library.zoomFlight, f.kind == .open, f.photoId == p.id { return true }
+        return false
+    }
+
+    /// Signature 1, open: once the stage is measured, the photo flies from its grid tile to where it will sit. Only
+    /// once per opening (`zoomSourceRect` is taken); Reduce Motion, a zoomed photo or no image in memory: no flight.
+    func launchOpenZoom() {
+        guard let from = library.zoomSourceRect, let p = photo, library.reviewOpenedFrom == p.id,
+              stageFrame.width > 1, stageFrame.height > 1 else { return }
+        library.zoomSourceRect = nil
+        guard !reduceMotion, !zoom, from.width > 1, from.height > 1,
+              let image = ThumbnailCache.shared.cached(for: p.fileURL, side: 2048) else { return }
+        library.fly(ZoomFlight(photoId: p.id, image: image, from: from,
+                               to: PhotoZoom.fitted(ratio: ratio(p), in: stageFrame), kind: .open))
+    }
+
+    /// Signature 1, close: the photo on the stage shrinks back into its grid tile when that tile is on screen;
+    /// otherwise (or zoomed, in Survey, Reduce Motion) the review only fades.
+    func launchCloseZoom() {
+        guard !reduceMotion, !zoom, survey == nil, let p = photo, stageFrame.width > 1,
+              let to = PhotoZoomRegistry.shared.frame(for: p.id), PhotoZoom.usable(to, in: rootFrame),
+              let image = ThumbnailCache.shared.cached(for: p.fileURL, side: 2048) else { return }
+        library.fly(ZoomFlight(photoId: p.id, image: image, from: PhotoZoom.fitted(ratio: ratio(p), in: stageFrame),
+                               to: to, kind: .close))
     }
 
     // MARK: helpers

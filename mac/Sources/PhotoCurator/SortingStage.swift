@@ -18,6 +18,9 @@ import SwiftUI
     @Published var scanning = Set<Int>()
     @Published var gathering: [Int: Gather] = [:]
     @Published var settled = false
+    /// M15 (3B, signature 2): counts the times the analysis really finished on screen (not a page opening on a
+    /// finished album), so the completion moment plays once per finish.
+    @Published private(set) var completions = 0
     @Published var act: Act = .idle
     @Published var images: [Int: NSImage] = [:]
     @Published var aspects: [Int: Double] = [:]
@@ -84,12 +87,15 @@ import SwiftUI
         queued = []; actPending = false
         lifting = []; scanning = []; gathering = [:]
         let ids = present(shown)
+        let arrivedBefore = arrived                     // empty: the page has only just opened
         arrived = ids
         revealed = Set(shown.filter(hasResults).map(\.id))
         // M13: while the analysis runs, frames of a settled day stack at once (no per-photo animation).
         stackedShown = lib.analysing ? Set(shown.filter { lib.sortStream.isSettled($0.id) }.map(\.id)) : ids
         act = .idle
+        let wasSettled = settled
         settled = !lib.analysing && !shown.isEmpty
+        if settled && !wasSettled && !arrivedBefore.isEmpty { completions += 1 }
         load(shown)
     }
 
@@ -157,6 +163,7 @@ import SwiftUI
         guard !lib.analysing else { return }
         if !settled && !shown.isEmpty && present(shown).isSubset(of: arrived) {
             animate(.settle) { settled = true; act = .idle }
+            completions += 1
         }
     }
 
@@ -421,6 +428,8 @@ struct SortingStage: View {
                                   lang: library.lang)
                         .modifier(LeadingAnchor(x: d.origin.x, y: d.origin.y + 11))
                 }
+                // Signature 2: one soft green glow around the album when the analysis finishes (once, not looping).
+                AlbumSettleGlow(rect: geo.albumRect, trigger: stage.completions)
                 ForEach(SortVerdict.trays, id: \.self) { v in
                     TrayCard(verdict: v, count: scene.trays[v]?.count ?? 0, rect: geo.trayRect(v), settled: stage.settled) { openTray = v }
                         .popover(isPresented: Binding(get: { openTray == v }, set: { if !$0 { openTray = nil } }),
@@ -717,6 +726,36 @@ struct StageBackground: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
+}
+
+/// Signature 2 (M15 3B): the album area breathes out once in green when the analysis finishes (≈ 0.5 s, fades in and
+/// out, never repeats). Plays when `trigger` changes; nothing at all under Reduce Motion (the check mark says it).
+private struct AlbumSettleGlow: View {
+    let rect: CGRect
+    let trigger: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if !reduceMotion {
+            KeyframeAnimator(initialValue: GlowFrame(), trigger: trigger) { v in
+                RoundedRectangle(cornerRadius: Radius.hero)
+                    .strokeBorder(StatusColor.kept.opacity(0.6 * v.light), lineWidth: 2)
+                    .background { RoundedRectangle(cornerRadius: Radius.hero).fill(StatusColor.kept.opacity(0.07 * v.light)) }
+                    .shadow(color: StatusColor.kept.opacity(0.45 * v.light), radius: Space.xl)
+            } keyframes: { _ in
+                KeyframeTrack(\.light) {
+                    CubicKeyframe(1, duration: 0.16)
+                    CubicKeyframe(0, duration: 0.38)
+                }
+            }
+            .frame(width: rect.width + Space.l, height: rect.height + Space.l)
+            .position(x: rect.midX, y: rect.midY)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    struct GlowFrame { var light: Double = 0 }
 }
 
 private struct ScanBand: View {
@@ -1052,8 +1091,11 @@ private struct StageHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 16) {
+                // Signature 2 (M15 3B): when the analysis finishes on screen the arc closes in green, the sparkles
+                // become a check mark (symbol replace) that bounces once; the counters beside it roll to their totals.
                 AIRing(symbol: state.needsRestart ? "exclamationmark" : (stage.settled ? "checkmark" : "sparkles"), size: 46,
-                       spinning: library.analysing || stage.busy, progress: library.analysing ? activityFraction(library.job) : 1)
+                       spinning: library.analysing || stage.busy, progress: library.analysing ? activityFraction(library.job) : 1,
+                       complete: stage.settled && !state.needsRestart, completions: stage.completions)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).scaledFont(26, weight: .bold, relativeTo: .title).foregroundStyle(.white)
                         .lineLimit(1).minimumScaleFactor(0.7)
@@ -1077,6 +1119,7 @@ private struct StageHeader: View {
                     Text(String(format: library.tr("stageSummary"), summary.taken, summary.inAlbum))
                         .scaledFont(20, weight: .semibold, relativeTo: .title3).foregroundStyle(.white)
                         .contentTransition(.numericText())
+                        .motionTransition(.push(from: .bottom).combined(with: .opacity))
                     Spacer()
                     // Next / Resume / Try Again are the path's one primary button below the stage (M14a).
                     Button { library.showSorting(replay: true) } label: { Label(library.tr("replay"), systemImage: "arrow.counterclockwise") }

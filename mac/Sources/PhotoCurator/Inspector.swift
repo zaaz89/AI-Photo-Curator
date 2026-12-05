@@ -102,14 +102,14 @@ struct InspectorView: View {
                     if let notes = p.notes, !notes.isEmpty {
                         DisclosureGroup(library.tr("howTime")) {
                             VStack(alignment: .leading, spacing: 4) { ForEach(notes, id: \.self) { Text("• " + $0) } }
-                                .font(.caption).foregroundStyle(.secondary).padding(.top, 4)
+                                .font(.caption).foregroundStyle(.secondary).padding(.top, Space.xs)
                         }
                         .font(.callout)
                     }
                     Button(library.tr("showInFinder")) { NSWorkspace.shared.activateFileViewerSelecting([p.fileURL]) }
                         .buttonStyle(.link)
                 }
-                .padding(16)
+                .padding(Space.xl)
             }
         } else {
             let n = library.selection.count
@@ -186,49 +186,78 @@ struct FlowLayout: Layout {
     }
 }
 
-/// Floating Liquid Glass bar for actions on several selected photos.
+/// The selection's floating controls (M15 3A, visual audit F9 and hero 5): a count whose digits roll, the actions that
+/// matter, and ×. Three glass pieces inside the window's one `GlassEffectContainer` (`FloatingControls`), each with a
+/// glass id, so they materialise out of and melt back into the undo toast and the primary bar. Liquid Glass only
+/// here, in the floating layer (AGENTS.md); the buttons on the glass are plain, never glass on glass.
 struct SelectionBar: View {
     @EnvironmentObject var library: LibraryModel
     @Binding var newEvent: Bool
+    /// The floating layer's glass namespace (`FloatingControls`).
+    let glass: Namespace.ID
 
     var body: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
-                Text("\(library.selection.count) " + library.tr("selected"))
-                    .font(.callout.weight(.semibold)).monospacedDigit()
-                    .padding(.horizontal, 14).padding(.vertical, 9)
-                    .glassEffect(.regular, in: .capsule)
-                HStack(spacing: 2) {
-                    action("favourite", "heart") { library.toggleFavourite() }
-                    action("leaveOut", "eye.slash") { library.toggleLeaveOut() }
-                    action("keep", "arrow.uturn.backward") { library.keep() }
-                    Menu {
-                        ForEach(library.events) { e in
-                            Button("\(formatDay(e.day, library.lang, style: .short)) · \(e.name)") { library.move(toEvent: e.id) }
-                        }
-                        Divider()
-                        Button(library.tr("newEvent")) { newEvent = true }
-                    } label: {
-                        Label(library.tr("moveToEvent"), systemImage: "calendar.badge.plus").padding(.horizontal, 10).padding(.vertical, 6)
-                    }
-                    .menuStyle(.button).buttonStyle(.plain).fixedSize()
-                }
-                .padding(4)
-                .glassEffect(.regular.interactive(), in: .capsule)
-                Button { library.clearSelection() } label: {
-                    Image(systemName: "xmark").font(.callout.weight(.semibold)).frame(width: 34, height: 34)
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
-                .help(library.tr("clearSelection"))
-                .accessibilityLabel(library.tr("clearSelection"))
+        let n = library.selection.count
+        HStack(spacing: Space.m) {
+            // Only the number rolls (F14); the word next to it stays put.
+            HStack(spacing: Space.xs) {
+                Text("\(n)").monospacedDigit()
+                    .contentTransition(.numericText(value: Double(n)))
+                Text(library.tr("selected"))
             }
+            .font(TypeRole.supporting.weight(.semibold))
+            .padding(.horizontal, Space.xl).padding(.vertical, Space.m)
+            .glassEffect(.regular, in: .capsule)
+            .glassEffectID("selection.count", in: glass)
+            .motionAnimation(.quick, value: n)
+            .accessibilityElement(children: .combine)
+            HStack(spacing: Space.xxs) {
+                action("favourite", "heart", iconOnly: true) { library.toggleFavourite() }
+                action("leaveOut", "eye.slash") { library.toggleLeaveOut() }
+                action("keep", "arrow.uturn.backward") { library.keep() }
+                Menu {
+                    ForEach(library.events) { e in
+                        Button("\(formatDay(e.day, library.lang, style: .short)) · \(e.name)") { library.move(toEvent: e.id) }
+                    }
+                    Divider()
+                    Button(library.tr("newEvent")) { newEvent = true }
+                } label: {
+                    Label(library.tr("moveToEvent"), systemImage: "calendar.badge.plus").labelStyle(.iconOnly)
+                        .padding(.horizontal, Space.m).padding(.vertical, Space.s)
+                }
+                .menuStyle(.button).buttonStyle(.plain).fixedSize()
+                .help(library.tr("moveToEvent"))
+            }
+            .padding(Space.xs)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .glassEffectID("selection.actions", in: glass)
+            Button { library.clearSelection() } label: {
+                Image(systemName: "xmark").font(TypeRole.supporting.weight(.semibold)).frame(width: 34, height: 34)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: .circle)
+            .glassEffectID("selection.clear", in: glass)
+            .help(library.tr("clearSelection"))
+            .accessibilityLabel(library.tr("clearSelection"))
         }
     }
 
-    func action(_ key: String, _ icon: String, run: @escaping () -> Void) -> some View {
-        Button(action: run) { Label(library.tr(key), systemImage: icon).padding(.horizontal, 10).padding(.vertical, 6) }
-            .buttonStyle(.plain)
+    /// One action on the glass: title and symbol, or the symbol alone (with the title as tooltip and VoiceOver label).
+    func action(_ key: String, _ icon: String, iconOnly: Bool = false, run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            Group {
+                if iconOnly {
+                    Label(library.tr(key), systemImage: icon).labelStyle(.iconOnly)
+                } else {
+                    Label(library.tr(key), systemImage: icon)
+                }
+            }
+            .padding(.horizontal, Space.m).padding(.vertical, Space.s)
+            .contentShape(.capsule)
+        }
+        .buttonStyle(.plain)
+        .help(library.tr(key))
     }
 }
 
@@ -248,7 +277,7 @@ struct NewEventSheet: View {
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
             }
         }
-        .padding(20)
+        .padding(Space.xxl)
     }
     func create() {
         let n = name.trimmingCharacters(in: .whitespaces)

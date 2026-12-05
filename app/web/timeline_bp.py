@@ -496,18 +496,25 @@ def reset_events(cid):
 
 
 def _export_options(data):
+    """Plan options from the request. Metadata switches (M15, all default on, used only when the export
+    writes metadata): fill_location, video_dates, keywords (booleans, top level of the body)."""
     from app import settings
+    from app.organization.export_plan import META_FEATURES
+    features = {k: bool(data[k]) for k in META_FEATURES if k in data and data[k] is not None}
     if data.get('preset') == 'google_photos':
         from app.organization.export_plan import google_photos_options
-        return google_photos_options()
+        return {**google_photos_options(), 'features': features}
     return {'template': data.get('template', 'default'), 'folders': data.get('folders', 'day'),
             'duplicates': data.get('duplicates', 'skip'), 'selection': data.get('selection', 'all'),
-            'topn': int(data.get('topn') or 50), 'weights': settings.load()['rank_weights']}
+            'topn': int(data.get('topn') or 50), 'weights': settings.load()['rank_weights'], 'features': features}
 
 
 @bp.route('/api/collections/<cid>/export/preview', methods=['POST'])
 def export_preview(cid):
-    """Plan only: no file is read for content or written."""
+    """Plan only: no file is read for content or written.
+    Response besides the plan: writes_metadata (bool), metadata_features {fill_location, video_dates, keywords},
+    metadata_summary {dates_fixed, favorites, place_from_gps, location_filled, location_not_filled{reason: n},
+    video_dates_fixed, video_dates_skipped{reason: n}, with_keywords} (see notes/m15-export-metadata.md)."""
     conn, err = _open(cid)
     if err:
         return err
@@ -559,7 +566,9 @@ def _run_smart_export(cid, opts, dest, resume_dir, write_meta=False):
 
 @bp.route('/api/collections/<cid>/export', methods=['POST'])
 def start_smart_export(cid):
-    """Body: template, folders, duplicates, optional dest (else a folder dialog), optional resume_dir."""
+    """Body: template, folders, duplicates, optional dest (else a folder dialog), optional resume_dir;
+    preset "google_photos" or write_metadata: true writes metadata into the copies, with the M15 switches
+    fill_location, video_dates, keywords (default true). The job result's export.metadata has the counts."""
     try:
         col.db_path(cid)
     except ValueError as e:

@@ -6,7 +6,9 @@ import CuratorCore
 // It floats over the page (a floating control, so glass is allowed), is announced to VoiceOver, and leaves
 // after a few seconds, but never while the pointer is on it or while VoiceOver runs (A11, WCAG 2.2.1: the owner
 // must be able to reach Undo). Undo goes through the window's undo manager (`LibraryModel.undoLast`), the same one
-// Cmd+Z uses, so both always agree.
+// Cmd+Z uses, so both always agree. M15 3A: it is one piece of the window's floating glass layer
+// (`FloatingControls` in MainWindow.swift), which owns its placement and its arrive animation; the glass id lets it
+// merge with the selection bar and the primary bar instead of stacking as a separate shape.
 
 struct UndoToastInfo: Equatable, Identifiable {
     let id = UUID()
@@ -15,36 +17,34 @@ struct UndoToastInfo: Equatable, Identifiable {
 
 struct UndoToast: View {
     @EnvironmentObject var library: LibraryModel
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The floating layer's glass namespace (`FloatingControls`).
+    let glass: Namespace.ID
     /// Seconds the toast stays (not counting time under the pointer); long enough to read and reach the button.
     static let seconds = 10
 
     var body: some View {
-        ZStack {
-            if let t = library.undoToast {
-                HStack(spacing: Space.l) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(StatusColor.kept)
-                        .symbolBounce(on: t.id)                 // M12f: keep / left out / put back lands
-                        .accessibilityHidden(true)
-                    Text(t.text).font(TypeRole.supporting).lineLimit(2)
-                    Button(library.tr("undo")) { library.undoLast() }
-                        .buttonStyle(.borderless)
-                        .fontWeight(.semibold)
-                    Button { dismiss(t) } label: { Image(systemName: "xmark") }
-                        .buttonStyle(.borderless)
-                        .foregroundStyle(.secondary)
-                        .accessibilityLabel(library.tr("dismiss"))
-                }
-                .padding(.horizontal, Space.xl).padding(.vertical, Space.m)
-                .glassEffect(.regular, in: .capsule)
-                .padding(.bottom, Space.xl)
-                .motionTransition(.move(edge: .bottom).combined(with: .opacity))
-                .accessibilityElement(children: .contain)
-                .task(id: t.id) { AccessibilityNotification.Announcement(t.text).post() }
-                .pausingAutoDismiss(id: t.id, after: Double(Self.seconds)) { dismiss(t) }
+        if let t = library.undoToast {
+            HStack(spacing: Space.l) {
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(StatusColor.kept)
+                    .symbolBounce(on: t.id)                 // M12f: keep / left out / put back lands
+                    .accessibilityHidden(true)
+                Text(t.text).font(TypeRole.supporting).lineLimit(2)
+                Button(library.tr("undo")) { library.undoLast() }
+                    .buttonStyle(.borderless)
+                    .fontWeight(.semibold)
+                Button { dismiss(t) } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel(library.tr("dismiss"))
             }
+            .padding(.horizontal, Space.xl).padding(.vertical, Space.m)
+            .glassEffect(.regular, in: .capsule)
+            .glassEffectID("undoToast", in: glass)
+            .motionTransition(.move(edge: .bottom).combined(with: .opacity))
+            .accessibilityElement(children: .contain)
+            .task(id: t.id) { AccessibilityNotification.Announcement(t.text).post() }
+            .pausingAutoDismiss(id: t.id, after: Double(Self.seconds)) { dismiss(t) }
         }
-        .animation(Motion.animation(.arrive, reduceMotion: reduceMotion), value: library.undoToast)
     }
 
     private func dismiss(_ t: UndoToastInfo) {

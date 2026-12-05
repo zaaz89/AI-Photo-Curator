@@ -208,3 +208,37 @@ Not compiled (Linux). Risk spots: `largeStage` GeometryReader arithmetic, `hero`
 5. Layout picker → Side by Side: the old layout, without auto zoom and "?" faces; the choice is remembered.
 6. Next ↩ applies the ticked frames; Back (⌫) restores the previous moment with its large frame.
 7. VoiceOver: strip thumbnails read "Frame 2 of 4 …, Kept"; the large frame has Keep Only This / Also Keep actions.
+
+## M15d: premium glass layer + signature motion (package 3) + export metadata (2026-12-05)
+Direction (owner: "WOW, premium glass UI"): glass is the floating control layer over edge-to-edge, crisp photos;
+never on photos (AGENTS.md). Three signature moments, no ambient decoration.
+- Floating glass: undo toast, selection bar and the path's primary bar in one `GlassEffectContainer`
+  (`FloatingControls` in MainWindow, `glassEffectID` so they merge and split); primary bar is a centred capsule;
+  content scrolls under it (`safeAreaPadding`/`contentMargins`, `scrollEdgeEffectStyle(.soft, for: .bottom)`).
+- Grid: one inset for tiles and headers, no opaque header band, hover lift 1.015, accent selection ring.
+- Typography: display album title, stat blocks with rolling numbers only (`TypeRole.displaySize/heroStat`, `HeroInk`).
+- Signature 1: tile → Quick Review zoom (double-click, Return, or "Quick Review from Here"; `PhotoZoomTransition.swift`).
+  Keep/leave-out exits in the decision direction (ghost layer, never delays keys).
+- Signature 2: analysis complete = ring closes into a check, one green glow on the album tray (once).
+- Signature 3: export success = cover drops into the folder (keyframeAnimator), check appears.
+- Empty state (`EmptyStates.swift`): one sentence, big drop zone that lights up, Choose Folders…; static loading tiles.
+- Compare refinement: looking at a frame other than the suggestion shows both large side by side, zoomed together.
+- Export metadata (copies only; Python, 214 tests pass incl. ExifTool end to end): borrowed location for camera photos
+  from GPS photos within ±15 min that agree within 1 km; corrected dates into exported videos (QuickTime + Keys);
+  keywords (album, named chapter, city, country). Details: `notes/m15-export-metadata.md`. The Mac app does not yet
+  show the new counts (`metadata_summary.location_filled` etc.); flags default on.
+Not compiled. Uncertain APIs: `scrollEdgeEffectStyle`, `keyframeAnimator` closure isolation, `glassEffectID` String ids,
+`symbolEffect(.bounce, options: .nonRepeating, value:)`, `onGeometryChange` initial fire. If a zoom starts beside the
+tile, the `.global` frame is offset by the sidebar (known risk).
+### Visual checklist
+1. Bottom: one glass capsule; select 3 photos → selection bar grows out of the same glass; undo toast merges.
+2. Grid scrolls under the bar and toolbar; last row reachable; headers have no grey band.
+3. Double-click a tile: photo grows from the tile into Quick Review; Esc: shrinks back into its tile.
+4. K / X in Quick Review: photo lifts away up-right / sinks down; next photo is there at once.
+5. End of analysis: ring closes to a green check, one glow on the album tray, nothing repeats.
+6. Export: cover drops into the folder, check appears, once.
+7. No albums: calm empty state; drag folders over it: zone lights up; drop → new album.
+8. Compare: → to a non-suggested frame: two large photos side by side, the viewed one ringed.
+9. Reduce Motion: all of the above cross-fade only. Reduce Transparency: bars stay legible.
+10. Export for Google Photos with test-10 + a phone photo: copies of camera photos carry GPS; import a few into
+    Apple Photos and Google Photos and check map, date, keywords (see notes/m15-export-metadata.md).

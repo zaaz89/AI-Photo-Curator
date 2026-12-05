@@ -514,7 +514,56 @@ enum SelectionView: String, CaseIterable, Identifiable {
     var decisionsCount: Int { photos.filter(needsDecision).count }
     func startReview(_ f: ReviewFilter = .decisions) {
         reviewSubset = nil                                  // a plain review goes through the filter's whole queue
+        reviewStartAt = nil; reviewOpenedFrom = nil; zoomSourceRect = nil
         if loadedTripId != nil && !photos.isEmpty { reviewFilter = f }
+    }
+
+    // MARK: tile → Quick Review zoom (M15 package 3B, signature 1; see PhotoZoomTransition.swift)
+
+    /// The grid photo the open review was started from (nil: toolbar, menu, path). The window uses it to fade the
+    /// review in instead of scaling it, so the photo's own flight is the only movement.
+    @Published var reviewOpenedFrom: Int?
+    /// That tile's window frame, taken once by Quick Review to start the zoom (nil after that, and under Reduce Motion).
+    @Published var zoomSourceRect: CGRect?
+    /// The photo flying between a tile and the review right now (drawn by `PhotoZoomLayer`).
+    @Published var zoomFlight: ZoomFlight?
+    /// The photo the next review starts on, taken once by Quick Review with `takeReviewStart()`.
+    private(set) var reviewStartAt: Int?
+
+    /// Quick Review from a grid photo: the photos of the grid in its order, starting at this one, and the photo grows
+    /// out of its tile (when the tile is on screen and Reduce Motion is off).
+    func startReview(from photoId: Int) {
+        guard loadedTripId != nil, !photos.isEmpty, photo(photoId) != nil else { return }
+        let ids = flat.map(\.id)
+        reviewSubset = ids.contains(photoId) ? ids : nil
+        reviewStartAt = photoId
+        reviewOpenedFrom = photoId
+        zoomSourceRect = Motion.systemReduceMotion ? nil : PhotoZoomRegistry.shared.frame(for: photoId)
+        reviewFilter = .all
+        // Safety net: if the review never measured its stage, the photo must not stay hidden behind a pending zoom.
+        if zoomSourceRect != nil {
+            Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(800))
+                self?.zoomSourceRect = nil
+            }
+        }
+    }
+
+    func takeReviewStart() -> Int? {
+        defer { reviewStartAt = nil }
+        return reviewStartAt
+    }
+
+    /// Starts a flight and ends it after `PhotoZoom.flightSeconds` with a short fade, whether or not anything drew
+    /// it (the review shows its own photo again as soon as the flight is gone).
+    func fly(_ flight: ZoomFlight) {
+        zoomFlight = flight
+        let id = flight.id
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(Int(PhotoZoom.flightSeconds * 1000)))
+            guard let self, self.zoomFlight?.id == id else { return }
+            withMotion(.fade) { self.zoomFlight = nil }
+        }
     }
 
     /// The moments a Survey should open on (M14c), taken once by the quick review when it starts. `standalone`:
@@ -525,6 +574,7 @@ enum SelectionView: String, CaseIterable, Identifiable {
         surveyRequest = SurveyRequest(moments: moments, standalone: standalone, ordered: ordered)
         if reviewFilter == nil {
             reviewSubset = []                          // nothing after the survey: it closes the review
+            reviewStartAt = nil; reviewOpenedFrom = nil; zoomSourceRect = nil      // not from a grid tile
             reviewFilter = .decisions
         }
     }
@@ -1061,6 +1111,7 @@ enum SelectionView: String, CaseIterable, Identifiable {
     func startReview(_ f: ReviewFilter, ids: [Int]) {
         guard !ids.isEmpty, loadedTripId != nil, !photos.isEmpty else { return }
         reviewSubset = ids
+        reviewStartAt = nil; reviewOpenedFrom = nil; zoomSourceRect = nil
         reviewFilter = f
     }
     func takeReviewSubset() -> [Int]? {
@@ -1390,6 +1441,7 @@ enum SelectionView: String, CaseIterable, Identifiable {
             reviewAsked = (early: early, moments: Set(q.moments.map(\.id)), photos: Set(q.singles))
             reviewSubset = q.singles
             surveyRequest = q.moments.isEmpty ? nil : SurveyRequest(moments: q.moments, standalone: false)
+            reviewStartAt = nil; reviewOpenedFrom = nil; zoomSourceRect = nil      // not from a grid tile
             reviewFilter = .decisions
         }
     }

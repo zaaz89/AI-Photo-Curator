@@ -760,6 +760,14 @@ public enum Strings {
         "surveyCloseCall": ("Close call", "Tesna odločitev"),
         "surveyCloseCallHelp": ("The two best frames are almost equal. Press Z to compare the faces at 100%.",
                                 "Najboljša posnetka sta skoraj enaka. S tipko Z primerjaš obraze na 100 %."),
+        // M15 package 3: empty and loading states, review from a tile.
+        "emptyLead": ("Drop the folders from a trip or event and the app sorts them into one album, day by day.",
+                      "Spusti mape s potovanja ali dogodka in aplikacija jih razvrsti v en album, dan za dnem."),
+        "emptyDropHere": ("Drop folders here", "Spusti mape sem"),
+        "emptyDropRelease": ("Release to make a new album", "Spusti za nov album"),
+        "chooseFoldersButton": ("Choose Folders…", "Izberi mape …"),
+        "loadingPhotos": ("Loading photos", "Nalaganje fotografij"),
+        "reviewFromHere": ("Quick Review from Here", "Hitri pregled od tu naprej"),
         // M15c: Compare presentation.
         "compareLayoutLarge": ("Large Photo", "Velika fotografija"),
         "compareLayoutSide": ("Side by Side", "Drug ob drugem"),

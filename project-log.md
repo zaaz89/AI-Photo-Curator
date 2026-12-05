@@ -602,3 +602,10 @@ empty space, "?" faces). Presentation only: Large Photo layout (suggested frame 
 kept, no auto zoom, chips only where frames differ, plain-language reason, quiet close-call capsule.
 New `CuratorCore/ComparePresentation.swift` (+2 tests in SurveyTests), 10 strings. Token check OK.
 Swift NOT compiled (Linux). Details, risk spots and checklist: `notes/m15-apple-polish.md` (M15c).
+
+### 2026-12-05, Claude (project thread): M15d premium glass + signature motion + export metadata (`claude/glass-motion`, on M15c)
+Swift: floating glass control layer, edge-to-edge content, display typography, tile → Quick Review zoom, decision
+exits, analysis-complete and export-success moments, empty/loading states, Compare pair view. Python: borrowed location,
+video dates and keywords in exported copies only (`location_fill.py`, `metadata_writer.py`, `export_plan.py`, API flags).
+`uv run pytest` 214 passed (with ExifTool). Token check OK (padding 52). Swift NOT compiled.
+Details, risks, checklist: `notes/m15-apple-polish.md` (M15d), `notes/m15-export-metadata.md`.
