@@ -8,18 +8,24 @@ let aiGradientColors: [Color] = [
     Color(red: 0.25, green: 0.55, blue: 1.0),
 ]
 
-/// A rotating gradient ring around a symbol. Static when Reduce Motion is on or nothing runs.
+/// A gradient ring around a symbol. M15 (3B): it only turns while the work has no measurable progress (engine
+/// starting); with a progress arc the arc is the one motion and the ring stays still, so nothing loops for minutes.
+/// Static when Reduce Motion is on. `complete`: the arc closes in the album's green and the symbol (a check mark)
+/// replaces the previous one and bounces once per change of `completions`, never on a page revisit.
 struct AIRing: View {
     let symbol: String
     var size: CGFloat = 22
     var spinning = true
     var progress: Double? = nil                      // 0…1 draws a progress arc over the ring
+    var complete = false
+    /// Counts real completions (the analysis just finished); each change plays the check mark's bounce once.
+    var completions = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let line = max(2, size / 9)
         ZStack {
-            if spinning && !reduceMotion {
+            if spinning && progress == nil && !reduceMotion {
                 TimelineView(.animation) { ctx in
                     ring(angle: .degrees(ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 2.4) / 2.4 * 360), line: line)
                 }
@@ -27,16 +33,22 @@ struct AIRing: View {
                 ring(angle: .zero, line: line)
             }
             if let progress {
-                Circle().trim(from: 0, to: max(0.02, min(1, progress)))
-                    .stroke(.primary.opacity(0.85), style: StrokeStyle(lineWidth: line * 0.55, lineCap: .round))
+                Circle().trim(from: 0, to: complete ? 1 : max(0.02, min(1, progress)))
+                    .stroke(complete ? AnyShapeStyle(StatusColor.kept) : AnyShapeStyle(Color.primary.opacity(0.85)),
+                            style: StrokeStyle(lineWidth: line * 0.55, lineCap: .round))
                     .rotationEffect(.degrees(-90))
                     .padding(line * 0.2)
                     .animation(Motion.animation(.settle, reduceMotion: reduceMotion), value: progress)
+                    .animation(Motion.animation(.settle, reduceMotion: reduceMotion), value: complete)
             }
             Image(systemName: symbol)
                 .font(.system(size: size * 0.42, weight: .semibold))
-                .symbolEffect(.pulse, options: .repeating, isActive: spinning && !reduceMotion)
+                .symbolRenderingMode(.hierarchical)
+                .foregroundStyle(complete ? AnyShapeStyle(StatusColor.kept) : AnyShapeStyle(.primary))
                 .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, options: .nonRepeating, value: reduceMotion ? 0 : completions)
+                // The symbol swap animates even when the state changed without an animation (snap, skip).
+                .animation(Motion.animation(.quick, reduceMotion: reduceMotion), value: symbol)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
@@ -45,7 +57,7 @@ struct AIRing: View {
     func ring(angle: Angle, line: CGFloat) -> some View {
         Circle()
             .strokeBorder(AngularGradient(colors: aiGradientColors, center: .center, angle: angle), lineWidth: line)
-            .shadow(color: aiGradientColors[1].opacity(spinning ? 0.6 : 0), radius: line * 1.5)
+            .shadow(color: aiGradientColors[1].opacity(spinning && !complete ? 0.6 : 0), radius: line * 1.5)
     }
 }
 
@@ -134,40 +146,5 @@ struct ActivityDetails: View {
         }
         .padding(16)
         .frame(width: 320)
-    }
-}
-
-/// A soft gradient glow along the window edge while local AI runs on this Mac.
-struct AIGlow: View {
-    let active: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        ZStack {
-            if active {
-                Group {
-                    if reduceMotion {
-                        glow(.zero)
-                    } else {
-                        TimelineView(.animation) { ctx in
-                            glow(.degrees(ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 6) / 6 * 360))
-                        }
-                    }
-                }
-                .transition(.opacity)
-            }
-        }
-        .animation(Motion.animation(.settle, reduceMotion: reduceMotion), value: active)
-        .allowsHitTesting(false)
-        .ignoresSafeArea()
-        .accessibilityHidden(true)
-    }
-
-    func glow(_ angle: Angle) -> some View {
-        let gradient = AngularGradient(colors: aiGradientColors, center: .center, angle: angle)
-        return ZStack {
-            RoundedRectangle(cornerRadius: 16).strokeBorder(gradient, lineWidth: 14).blur(radius: 18).opacity(0.9)
-            RoundedRectangle(cornerRadius: 16).strokeBorder(gradient, lineWidth: 2).opacity(0.7)
-        }
     }
 }

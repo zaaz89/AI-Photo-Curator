@@ -140,7 +140,7 @@ def throttled_map(fn: Callable, items: Iterable, throttle: Throttle, workers: in
             i += len(batch)
             throttle.after_work()
     finally:
-        if pool is not None:
+        if pool is not None and not getattr(pool, 'keep_open', False):   # the analysis-wide pool stays open
             pool.shutdown(wait=False, cancel_futures=True)
 
 

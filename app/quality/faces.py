@@ -32,7 +32,8 @@ EYE_OPEN = 0.25        # calibrated 2026-11-16 on the owner's 236 photos: 0.18-0
 EYE_LEVEL_OPEN = 0.18
 PITCH_LEVEL = 0.05
 LOOK_AWAY_RAD = 0.6      # about 35 degrees of head turn
-BATCH = 12
+BATCH = 12               # videos per helper call
+MIN_BATCH, MAX_BATCH = 4, 40   # photos per helper call (faces), see chunk_size
 FACE_WORKERS = 3
 
 
@@ -251,6 +252,22 @@ def compute_faces(conn, progress: Optional[Callable] = None, cancelled: Callable
     return res
 
 
+def compute_helper_faces(conn, progress: Optional[Callable] = None, cancelled: Callable[[], bool] = lambda: False,
+                         shas: Optional[set] = None) -> dict:
+    """Only the helper's part (M15 pipeline: the subject sharpness is measured with the photo's single decode in
+    `app/quality/pixels.py`, after this)."""
+    if not helper_available():
+        return {'skipped': 'helper not built; run scripts/build-helper.sh'}
+    return _compute_helper(conn, progress, cancelled, shas)
+
+
+def chunk_size(n: int, workers: int = None) -> int:
+    """Photos per helper call: every launch loads Apple Vision again, so fewer, larger calls (M15), but still
+    one call per worker for a small day and at most MAX_BATCH so a stop is quick."""
+    workers = workers or FACE_WORKERS
+    return max(MIN_BATCH, min(MAX_BATCH, -(-n // workers)))
+
+
 _HELPER_VERSION: Optional[int] = None
 
 
@@ -283,7 +300,8 @@ def _compute_helper(conn, progress: Optional[Callable] = None, cancelled: Callab
     # rest after each), thermal and battery pauses too.
     throttle = Throttle(cancelled, status=(lambda m: progress(m, 0, 0)) if progress else None)
     done = 0
-    chunks = [rows[i:i + BATCH] for i in range(0, len(rows), BATCH)]
+    size = chunk_size(len(rows))
+    chunks = [rows[i:i + size] for i in range(0, len(rows), size)]
     from concurrent.futures import ThreadPoolExecutor
 
     def measure(chunk):
@@ -293,7 +311,7 @@ def _compute_helper(conn, progress: Optional[Callable] = None, cancelled: Callab
             return {}
     for i, (chunk, res) in enumerate(throttled_map(measure, chunks, throttle, FACE_WORKERS, ThreadPoolExecutor)):
         if progress:
-            progress('Faces (Apple Vision)', i * BATCH, len(rows))
+            progress('Faces (Apple Vision)', i * size, len(rows))
         with conn:
             for c in chunk:
                 r = res.get(c['path'])

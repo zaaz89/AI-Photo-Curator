@@ -124,6 +124,6 @@ private let page = #"""
     s.merge([AnalysisEvent(seq: 1, assetId: 1, kind: .read, day: "d1"),
              AnalysisEvent(seq: 2, assetId: 2, kind: .read, day: "d2"),
              AnalysisEvent(seq: 3, assetId: nil, kind: .settledDay, day: "d1")])
-    #expect(stageDaysText(s, .en) == "1 of 2 days sorted")
-    #expect(stageDaysText(s, .sl) == "Razvrščenih dni: 1 od 2")
+    #expect(stageDaysText(s, .en) == "1 of 2 days analysed")
+    #expect(stageDaysText(s, .sl) == "Analizirani dnevi: 1 od 2")
 }

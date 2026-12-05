@@ -1,3 +1,4 @@
+import AppKit
 import CuratorCore
 import SwiftUI
 
@@ -6,7 +7,8 @@ import SwiftUI
 /// for the frames of a moment, ? the keys. Every key comes from `ReviewKeymap` (M12d, M14c); keys it does not know
 /// pass through (VoiceOver, menus). Every decision is written at once; nothing is ever deleted.
 /// M14c: moments are decided in Survey (`SurveyView`): the question review opens on it, then goes on here with the
-/// other photos.
+/// other photos. M15b (R1, R4): this view decides single photos only (no face-comparison side panel; a frame of a
+/// moment offers Compare, C, which opens Survey); the keys card opens with ? only (no toolbar button).
 struct QuickReviewView: View {
     @EnvironmentObject var library: LibraryModel
     @State var filter: ReviewFilter
@@ -15,21 +17,32 @@ struct QuickReviewView: View {
     @State private var zoom = false
     @State private var showFaces = false
     @State private var showKeys = false
-    @State private var flash: ReviewAction?
-    @State private var flashTask: Task<Void, Never>?
-    /// The last decision, for the direction the photo leaves in (none with Reduce Motion: a cross-fade).
-    @State private var lastAction: ReviewAction?
+    /// Photos leaving the stage after a decision (signature 5), drawn over the next photo until they have gone.
+    /// The stage's and the whole review's window frames, for the zoom from and back into a grid tile (signature 1).
+    @State private var stageFrame: CGRect = .zero
+    @State private var rootFrame: CGRect = .zero
     /// What is in the middle of the view at 100% (unit coordinates).
     @State private var zoomCentre = ZoomPoint.centre
     /// Survey on screen (M14c), and where it came from.
     @State private var survey: ActiveSurvey?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     /// The session goes through a chosen subset (e.g. the skipped photos), not the filter's whole queue.
     @State private var subset = false
     @FocusState private var focused: Bool
 
     var photo: Photo? { session.current.flatMap(library.photo) }
+
+    /// M15e: the next two photos and the previous one are decoded ahead (same size as the stage), so the next
+    /// key shows a sharp photo at once instead of a spinner or a soft stand-in.
+    func prefetchAround() {
+        let ids = [session.index + 1, session.index + 2, session.index - 1]
+            .filter { session.queue.indices.contains($0) }.map { session.queue[$0] }
+        let urls = ids.compactMap { library.photo($0)?.fileURL }
+        guard !urls.isEmpty else { return }
+        Task { for u in urls { _ = await ThumbnailCache.shared.image(for: u, side: 2048) } }
+    }
 
     var body: some View {
         ZStack {
@@ -47,31 +60,7 @@ struct QuickReviewView: View {
                         EndCard(session: session, filter: filter, again: { f, ids in begin(f, ids: ids) }, close: close)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if let p = photo {
-                        HStack(alignment: .top, spacing: 0) {
-                            stage(p).frame(maxWidth: .infinity, maxHeight: .infinity)
-                            if let siblings = momentFrames(p), siblings.count > 1 {
-                                // The same people in every frame of this moment, enlarged, next to each other.
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(spacing: Space.m) {
-                                        Text(String(format: library.tr("compareFrames"), siblings.count))
-                                            .font(.callout.weight(.semibold)).foregroundStyle(.secondary)
-                                        Spacer(minLength: 0)
-                                        Button { openSurvey() } label: {
-                                            Label(library.tr("compare") + "  C", systemImage: "rectangle.split.2x1")
-                                        }
-                                        .buttonStyle(.glass).help(library.tr("compareHelp"))
-                                    }
-                                    ScrollView([.vertical, .horizontal]) {
-                                        FaceComparison(frames: siblings, current: p.id, faceSize: showFaces ? 132 : 104) { f in jump(to: f.id) }
-                                    }
-                                    .scrollIndicators(.never)
-                                }
-                                .padding(16)
-                                .frame(maxWidth: 560, maxHeight: .infinity, alignment: .topLeading)
-                                .background(.white.opacity(0.05), in: .rect(cornerRadius: 18))
-                                .padding(.trailing, 22).padding(.vertical, 6)
-                            }
-                        }
+                        stage(p).frame(maxWidth: .infinity, maxHeight: .infinity)
                         bottom(p).padding(.horizontal, 22).padding(.bottom, 18)
                     } else if started {
                         GuideEmpty(symbol: "checkmark.circle", title: library.tr("reviewNothing"), text: library.tr("reviewNothingText"))
@@ -82,19 +71,26 @@ struct QuickReviewView: View {
             if showKeys && survey == nil { KeysCard(context: .single) { showKeys = false } }
         }
         .stageDarkSurface()
+        .onGeometryChange(for: CGRect.self) { proxy in proxy.frame(in: .global) } action: { rect in rootFrame = rect }
         .focusable().focusEffectDisabled().focused($focused)
         // One decision per press: only the down phase, so a held key does not repeat (it would decide photos the
         // owner never saw). Keys the keymap does not know are .ignored and reach VoiceOver and the menus.
         .onKeyPress(phases: .down) { press in handle(press) }
         .onAppear {
-            begin(filter, ids: library.takeReviewSubset()); focused = true
+            begin(filter, ids: library.takeReviewSubset(), startAt: library.takeReviewStart()); focused = true
+            prefetchAround()
             openRequestedSurvey()
         }
         .onChange(of: library.surveyRequest) { _, _ in openRequestedSurvey() }
         // In Survey, ⌘Z is Survey's Back (it listens itself).
         .onChange(of: library.reviewUndoRequest) { _, _ in if survey == nil { back() } }
         // Zoom never sticks: a new photo, focus moving away or the app going to the background resets it (#19).
-        .onChange(of: session.current) { _, _ in zoom = false }
+        .onChange(of: session.current) { _, current in
+            zoom = false
+            prefetchAround()
+            // A key pressed while the photo was still flying in: the flight gives way to the next photo at once.
+            if let f = library.zoomFlight, f.kind == .open, f.photoId != current { library.zoomFlight = nil }
+        }
         .onChange(of: focused) { _, f in if !f { zoom = false } }
         .onChange(of: scenePhase) { _, _ in zoom = false }
         .onChange(of: library.automationKeyTick) { _, _ in
@@ -126,18 +122,25 @@ struct QuickReviewView: View {
         HStack(spacing: 14) {
             Button { close() } label: { Label(library.tr("done"), systemImage: "xmark") }
                 .buttonStyle(.glass)      // Escape is handled by the view: it closes the keys card first
-            Picker("", selection: Binding(get: { filter }, set: { begin($0, ids: nil) })) {
-                ForEach(ReviewFilter.allCases) { f in Text(library.tr("review_" + f.rawValue)).tag(f) }
+            // R3: the question review goes through its own queue; switching the filter there would let a short
+            // other queue answer every question on close, so the picker is not offered then.
+            if !library.questionReview {
+                Picker(library.tr("reviewFilterLabel"), selection: Binding(get: { filter }, set: { begin($0, ids: nil) })) {
+                    ForEach(ReviewFilter.allCases) { f in Text(library.tr("review_" + f.rawValue)).tag(f) }
+                }
+                .pickerStyle(.segmented).labelsHidden().frame(width: 360)
             }
-            .pickerStyle(.segmented).labelsHidden().frame(width: 360)
             Spacer()
             let c = session.counts
+            // The decision's feedback lives here (no glyph over the photo): the number rolls and its symbol bounces.
             HStack(spacing: 14) {
-                Label("\(c.kept)", systemImage: "checkmark.circle.fill").foregroundStyle(StatusColor.kept)
-                Label("\(c.leftOut)", systemImage: "xmark.circle.fill").foregroundStyle(.secondary)
-                if c.skipped > 0 { Label("\(c.skipped)", systemImage: "forward.fill").foregroundStyle(StatusColor.look) }
+                counter(c.kept, symbol: "checkmark.circle.fill", tint: StatusColor.kept)
+                counter(c.leftOut, symbol: "xmark.circle.fill", tint: StageInk.secondary(contrast))
+                if c.skipped > 0 { counter(c.skipped, symbol: "forward.fill", tint: StatusColor.look) }
             }
             .font(.callout.weight(.semibold)).monospacedDigit()
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(String(format: library.tr("reviewCounts"), c.kept, c.leftOut, c.skipped))
             VStack(alignment: .trailing, spacing: 1) {
                 Text("\(min(session.index + 1, session.queue.count)) / \(session.queue.count)")
                     .font(.title3.weight(.semibold)).monospacedDigit().foregroundStyle(.white)
@@ -148,50 +151,61 @@ struct QuickReviewView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Button { showKeys.toggle() } label: { Image(systemName: "keyboard") }
-                .buttonStyle(.glass).help(library.tr("reviewKeys"))
         }
         .overlay(alignment: .bottom) {
             GeometryReader { g in
-                Capsule().fill(.white.opacity(0.12)).frame(height: 3)
+                Capsule().fill(StageInk.outline(contrast)).frame(height: 3)
                     .overlay(alignment: .leading) {
-                        Capsule().fill(.white.opacity(0.8))
+                        Capsule().fill(StageInk.secondary(contrast))
                             .frame(width: g.size.width * CGFloat(session.index) / CGFloat(max(1, session.queue.count)), height: 3)
+                            .motionAnimation(.quick, value: session.index)
                     }
             }
             .frame(height: 3).offset(y: 12)
+            .accessibilityHidden(true)
         }
         .padding(.bottom, 14)
     }
 
+    /// One review counter: the number rolls (`numericText(value:)`, numbers only) and the symbol bounces when it
+    /// changes; both stay still under Reduce Motion.
+    func counter(_ n: Int, symbol: String, tint: Color) -> some View {
+        HStack(spacing: Space.xs) {
+            Image(systemName: symbol).symbolBounce(on: n)
+            Text("\(n)").contentTransition(.numericText(value: Double(n)))
+        }
+        .foregroundStyle(tint)
+    }
+
     func stage(_ p: Photo) -> some View {
-        // 100% of the original when zoomed (M12d), the whole photo otherwise; drag pans at 100%.
-        ZoomablePhoto(url: p.fileURL, ratio: Double(p.width ?? 3) / Double(max(p.height ?? 2, 1)), pixelWidth: p.width,
-                      zoomed: zoom && !p.isVideo, centre: $zoomCentre)
-            .overlay {
-                // The decision flashes on the photo: green for keep, grey for leave out.
-                if let flash {
-                    Image(systemName: flash == .keep ? "checkmark.circle.fill" : (flash == .leaveOut ? "xmark.circle.fill" : "forward.fill"))
-                        .font(.system(size: 96, weight: .semibold))
-                        .foregroundStyle(flash == .keep ? StatusColor.kept : (flash == .leaveOut ? Color.white.opacity(0.7) : StatusColor.look))
-                        .shadow(radius: 20)
-                        .transition(reduceMotion ? AnyTransition.opacity : AnyTransition.scale.combined(with: .opacity))
-                        .accessibilityHidden(true)
-                }
-            }
-            // VoiceOver (#9): who and what is shown, zoom and the last decision as the value, the review's actions.
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(gridTileAccessibilityLabel(p, library.lang))
-            .accessibilityValue(reviewAccessibilityValue(zoomed: zoom && !p.isVideo, flash: flash, library.lang))
-            .accessibilityAddTraits(.isImage)
-            .accessibilityAction(named: Text(library.tr("reviewYes"))) { decide(.keep) }
-            .accessibilityAction(named: Text(library.tr("reviewNo"))) { decide(.leaveOut) }
-            .accessibilityAction(named: Text(library.tr("skip"))) { decide(.skip) }
-            .accessibilityAction(named: Text(library.tr("back"))) { back() }
-            .accessibilityAction(named: Text(library.tr(zoom ? "a11yZoomFit" : "zoomToggle"))) { toggleZoom() }
-            .accessibilityAction(named: Text(library.tr("compare"))) { openSurvey() }
-            .id(p.id)
-            .transition(photoTransition)
+        // 100% of the original when zoomed (M12d), the whole photo otherwise; drag pans at 100%. Pinch and
+        // double-click (R6) change the same zoom as Z; videos keep the whole frame.
+        ZStack {
+            ZoomablePhoto(url: p.fileURL, ratio: ratio(p), pixelWidth: p.width,
+                          zoomed: zoom && !p.isVideo, centre: $zoomCentre,
+                          onZoomChange: { on in setZoom(on) })
+                // VoiceOver (#9): who and what is shown, zoom and the last decision as the value, the review's actions.
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(gridTileAccessibilityLabel(p, library.lang))
+                .accessibilityValue(reviewAccessibilityValue(zoomed: zoom && !p.isVideo, flash: nil, library.lang))
+                .accessibilityAddTraits(.isImage)
+                .accessibilityAction(named: Text(library.tr("reviewYes"))) { decide(.keep) }
+                .accessibilityAction(named: Text(library.tr("reviewNo"))) { decide(.leaveOut) }
+                .accessibilityAction(named: Text(library.tr("skip"))) { decide(.skip) }
+                .accessibilityAction(named: Text(library.tr("back"))) { back() }
+                .accessibilityAction(named: Text(library.tr(zoom ? "a11yZoomFit" : "zoomToggle"))) { toggleZoom() }
+                .accessibilityAction(named: Text(library.tr("compare"))) { openSurvey() }
+                // Hidden while it flies in from its grid tile; the flight hands over to it (signature 1).
+                .opacity(awaitingZoom(p) ? 0 : 1)
+                .id(p.id)
+                // M15e (owner: "the jumps between photos are weird"): the next photo replaces the last one in place,
+                // in the same frame, like Photos. No scale, no flying copy over it; the counters confirm the decision.
+                .transition(.identity)
+        }
+        .onGeometryChange(for: CGRect.self) { proxy in proxy.frame(in: .global) } action: { rect in
+            stageFrame = rect
+            launchOpenZoom()
+        }
         .padding(.horizontal, 22).padding(.vertical, 6)
         .overlay(alignment: .topTrailing) {
             if showFaces, let boxes = mainFaces(p), !boxes.isEmpty {
@@ -212,7 +226,7 @@ struct QuickReviewView: View {
                 Label(library.tr(inAlbum ? "inAlbum" : "notInAlbum"), systemImage: inAlbum ? "checkmark.circle.fill" : "eye.slash.fill")
                     .font(.callout.weight(.semibold))
                     .padding(.horizontal, 10).padding(.vertical, 5)
-                    .background((inAlbum ? StatusColor.kept : Color.gray).opacity(0.25), in: .capsule)
+                    .background(inAlbum ? StatusColor.kept.opacity(0.25) : StageInk.outline(contrast), in: .capsule)
                     .foregroundStyle(inAlbum ? StatusColor.kept : .white)
                 ForEach(reviewReasons(p), id: \.self) { r in
                     Label(reasonText(r, p), systemImage: reasonIcon(r))
@@ -221,6 +235,13 @@ struct QuickReviewView: View {
                 }
                 if p.favorite { Image(systemName: "heart.fill").foregroundStyle(.pink) }
                 Spacer()
+                // R1: a frame of a moment is decided in Survey, the one moment UI (also C).
+                if isMomentFrame(p) {
+                    Button { openSurvey() } label: {
+                        Label(library.tr("compare") + "  C", systemImage: "rectangle.split.3x1")
+                    }
+                    .buttonStyle(.glass).help(library.tr("compareHelp"))
+                }
                 Text("\(p.clock) · \(p.owner)").font(.callout).foregroundStyle(.secondary).monospacedDigit()
             }
             GlassEffectContainer(spacing: 12) {
@@ -245,11 +266,14 @@ struct QuickReviewView: View {
 
     // MARK: actions
 
-    func begin(_ f: ReviewFilter, ids: [Int]?) {
+    func begin(_ f: ReviewFilter, ids: [Int]?, startAt: Int? = nil) {
+        // R3: leaving the question queue for another filter (End card, automation, a menu) ends the question
+        // review first: its questions count as answered only if that queue was really finished.
+        if started && f != filter && library.questionReview { library.reviewClosed(finished: session.finished) }
         filter = f
         let queue = ids ?? reviewQueue(library.photos, filter: f)
         subset = ids != nil
-        let start = ids == nil ? library.reviewBookmark(f) : nil
+        let start = startAt ?? (ids == nil ? library.reviewBookmark(f) : nil)
         session = ReviewSession(queue: queue, startAt: start)
         started = true
         focused = true
@@ -264,42 +288,27 @@ struct QuickReviewView: View {
         case .skip: break
         }
         // The decision is recorded and the next photo shown at once, so fast or held keys never land twice on
-        // the same photo or skip one; the flash is only a short visual confirmation.
+        // the same photo or skip one; the counters in the top bar confirm it (no glyph over the photo).
         let position = session.index + 1, total = session.queue.count
-        withMotion(.quick, reduceMotion: reduceMotion) {
-            lastAction = action
-            session.record(action, previous: previous)
-            zoom = false
-            flash = action
-        }
+        session.record(action, previous: previous)
+        zoom = false
         AccessibilityNotification.Announcement(reviewAnnouncement(action, position: position, total: total, library.lang)).post()
         library.setReviewBookmark(filter, session.current)
-        flashTask?.cancel()
-        flashTask = Task {
-            try? await Task.sleep(for: .milliseconds(260))
-            if !Task.isCancelled { withMotion(.fade, reduceMotion: reduceMotion) { flash = nil } }
-        }
     }
 
     func back() {
         guard let e = session.back() else { return }
         if e.action != .skip { library.restore(e.photoId, e.previous) }
         library.setReviewBookmark(filter, session.current)
-        flash = nil; lastAction = nil; zoom = false
+        zoom = false
         let name = library.photo(e.photoId)?.filename ?? ""
         AccessibilityNotification.Announcement(String(format: library.tr("a11yBackUndone"), name)).post()
     }
 
     func favourite() { if let p = photo { library.toggleFavourite(p.id) } }
 
-    /// Click a frame in the comparison: show that frame (no decision is recorded for the one left).
-    func jump(to id: Int) {
-        guard session.queue.contains(id) else { return }
-        session.jump(to: id)
-        library.setReviewBookmark(filter, session.current)
-    }
-
     func close() {
+        launchCloseZoom()
         if session.finished { library.setReviewBookmark(filter, nil) }
         library.reviewClosed(finished: session.finished)
         library.reviewFilter = nil
@@ -354,6 +363,12 @@ struct QuickReviewView: View {
         }
     }
 
+    /// Pinch or double-click on the photo (R6): the same zoom state as Z, so Esc, a new photo or focus loss reset it.
+    func setZoom(_ on: Bool) {
+        guard let p = photo, !p.isVideo else { zoom = false; return }
+        zoom = on
+    }
+
     /// Z: 100% of the original on the main face (or the centre), or back to the whole photo.
     func toggleZoom() {
         if zoom { zoom = false; return }
@@ -400,12 +415,38 @@ struct QuickReviewView: View {
         }
     }
 
-    /// The photo leaves in the direction of its key (→ keep, ← leave out); with Reduce Motion, or for a skip or
-    /// Back, it cross-fades.
-    var photoTransition: AnyTransition {
-        guard !reduceMotion, let a = lastAction, a != .skip else { return .opacity }
-        let removal = AnyTransition.opacity.combined(with: .offset(x: a == .keep ? Space.huge : -Space.huge))
-        return .asymmetric(insertion: .opacity, removal: removal)
+    // MARK: signature motion (M15 package 3B)
+
+    /// Width / height as the stage fits it (the engine's size; 3:2 when unknown).
+    func ratio(_ p: Photo) -> Double { Double(p.width ?? 3) / Double(max(p.height ?? 2, 1)) }
+
+    /// The stage photo waits for its flight from the grid tile (or is under it): hidden so it is not seen twice.
+    func awaitingZoom(_ p: Photo) -> Bool {
+        if library.reviewOpenedFrom == p.id && library.zoomSourceRect != nil { return true }
+        if let f = library.zoomFlight, f.kind == .open, f.photoId == p.id { return true }
+        return false
+    }
+
+    /// Signature 1, open: once the stage is measured, the photo flies from its grid tile to where it will sit. Only
+    /// once per opening (`zoomSourceRect` is taken); Reduce Motion, a zoomed photo or no image in memory: no flight.
+    func launchOpenZoom() {
+        guard let from = library.zoomSourceRect, let p = photo, library.reviewOpenedFrom == p.id,
+              stageFrame.width > 1, stageFrame.height > 1 else { return }
+        library.zoomSourceRect = nil
+        guard !reduceMotion, !zoom, from.width > 1, from.height > 1,
+              let image = ThumbnailCache.shared.cached(for: p.fileURL, side: 2048) else { return }
+        library.fly(ZoomFlight(photoId: p.id, image: image, from: from,
+                               to: PhotoZoom.fitted(ratio: ratio(p), in: stageFrame), kind: .open))
+    }
+
+    /// Signature 1, close: the photo on the stage shrinks back into its grid tile when that tile is on screen;
+    /// otherwise (or zoomed, in Survey, Reduce Motion) the review only fades.
+    func launchCloseZoom() {
+        guard !reduceMotion, !zoom, survey == nil, let p = photo, stageFrame.width > 1,
+              let to = PhotoZoomRegistry.shared.frame(for: p.id), PhotoZoom.usable(to, in: rootFrame),
+              let image = ThumbnailCache.shared.cached(for: p.fileURL, side: 2048) else { return }
+        library.fly(ZoomFlight(photoId: p.id, image: image, from: PhotoZoom.fitted(ratio: ratio(p), in: stageFrame),
+                               to: to, kind: .close))
     }
 
     // MARK: helpers
@@ -420,6 +461,9 @@ struct QuickReviewView: View {
         guard let g = p.duplicate?.group, ["exact", "near"].contains(p.duplicate?.category ?? "") else { return nil }
         return library.photos.filter { $0.duplicate?.group == g }
     }
+
+    /// The photo is one of several frames of a moment, so Survey can open on it.
+    func isMomentFrame(_ p: Photo) -> Bool { (momentFrames(p)?.count ?? 0) > 1 }
 
     func reasonText(_ code: String, _ p: Photo) -> String { library.trCode("why2_", code, other: "reason_other") }
 

@@ -21,9 +21,19 @@ import SwiftUI
     return parts.joined(separator: " · ")
 }
 
-/// The album's numbers on the cover; digits roll when they change (numericText, `settle`).
+/// The words of a counted text without its leading number: "152 in the album" → "in the album", "4 dnevi" → "dnevi".
+/// For layouts that show the number on its own (so only the digits roll, F14) and the word next to or under it, in
+/// the grammar that number needs. A text that does not start with the number comes back whole.
+func countWords(_ counted: String, _ n: Int) -> String {
+    let prefix = "\(n) "
+    return counted.hasPrefix(prefix) ? String(counted.dropFirst(prefix.count)) : counted
+}
+
+/// The album's numbers on the cover (M15 3A): a big number over a small word each, straight on the photo's scrim
+/// (no pills, no glass on the photo). Only the digits roll when a number changes (numericText, `settle`).
 struct StoryCounters: View {
     @EnvironmentObject var library: LibraryModel
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         let l = library.lang
@@ -32,26 +42,30 @@ struct StoryCounters: View {
         let inAlbum = funnel?.inAlbum ?? library.photos.filter(\.goesToAlbumDespiteFocus).count
         let days = library.overview?.facts.days ?? 0
         let chapters = library.events.count
-        HStack(spacing: Space.m) {
-            pill(String(format: library.tr("storyInAlbum"), inAlbum), symbol: "checkmark.circle.fill", value: inAlbum)
-            pill(String(format: library.tr("storyTaken"), Strings.photos(taken, l)), symbol: "camera", value: taken)
-            if days > 0 { pill(Strings.count(days, .day, l), symbol: "calendar", value: days) }
-            if chapters > 0 { pill(Strings.count(chapters, .chapter, l), symbol: "book.closed", value: chapters) }
+        let takenText = String(format: library.tr("storyTaken"), Strings.photos(taken, l))
+        HStack(alignment: .top, spacing: Space.xxxl) {
+            stat(inAlbum, countWords(String(format: library.tr("storyInAlbum"), inAlbum), inAlbum),
+                 spoken: String(format: library.tr("storyInAlbum"), inAlbum))
+            // "187 photos taken"; where the language puts the number last ("posneto: 187 …"), just the photos word.
+            stat(taken, takenText.hasPrefix("\(taken) ") ? countWords(takenText, taken) : countWords(Strings.photos(taken, l), taken),
+                 spoken: takenText)
+            if days > 0 { stat(days, countWords(Strings.count(days, .day, l), days), spoken: Strings.count(days, .day, l)) }
+            if chapters > 0 {
+                stat(chapters, countWords(Strings.count(chapters, .chapter, l), chapters), spoken: Strings.count(chapters, .chapter, l))
+            }
         }
         .motionAnimation(.settle, value: [inAlbum, taken, days, chapters])
     }
 
-    /// Dark translucent pill on the photo (no glass on photos).
-    func pill(_ text: String, symbol: String, value: Int) -> some View {
-        Label {
-            Text(text).contentTransition(.numericText(value: Double(value)))
-        } icon: {
-            Image(systemName: symbol)
+    /// One number with its word under it; VoiceOver reads the whole phrase.
+    func stat(_ value: Int, _ words: String, spoken: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("\(value)").font(TypeRole.heroStat).foregroundStyle(.white)
+                .contentTransition(.numericText(value: Double(value)))
+            Text(words).font(TypeRole.caption.weight(.medium)).foregroundStyle(HeroInk.secondary(contrast)).lineLimit(1)
         }
-        .font(TypeRole.label.weight(.semibold))
-        .foregroundStyle(.white)
-        .padding(.horizontal, Space.l).padding(.vertical, Space.s)
-        .background(.black.opacity(0.38), in: .capsule)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spoken)
     }
 }
 
@@ -121,7 +135,7 @@ struct DayCardView: View {
                 Text(formatDay(card.day, library.lang, style: .short)).font(TypeRole.cardTitle)
                 Text(String(format: library.tr("dayCounts"), Strings.photos(card.taken, library.lang), card.inAlbum))
                     .font(TypeRole.label).foregroundStyle(.secondary)
-                    .contentTransition(.numericText())
+                    .contentTransition(.opacity)                // prose with a number: no rolling letters (F14)
                 chips
             }
             .padding(Space.l)

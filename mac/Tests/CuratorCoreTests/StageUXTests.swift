@@ -45,11 +45,11 @@ private let blurry = #""focus": {"tier": "blurry", "auto_tier": "blurry"}"#
 
 @Test func stageStateTextsInBothLanguages() {
     let en = stageStateTexts(.stopped(remaining: 3), .en)
-    #expect(en?.title == "Sorting stopped")
-    #expect(en?.subtitle == "Not analysed yet: 3 photos. Resume to finish sorting.")
+    #expect(en?.title == "Analysis stopped")
+    #expect(en?.subtitle == "Not analysed yet: 3 photos. Resume to finish the analysis.")
     #expect(stageStateTexts(.stopped(remaining: 2), .sl)?.subtitle.contains("2 fotografiji") == true)
     let failed = stageStateTexts(.failed(reason: "disk full"), .en)
-    #expect(failed?.title == "Sorting stopped because of an error")
+    #expect(failed?.title == "Analysis stopped because of an error")
     #expect(failed?.subtitle.hasPrefix("disk full · ") == true)
     #expect(stageStateTexts(.done, .en) == nil && stageStateTexts(.running, .sl) == nil)
 }
@@ -59,25 +59,25 @@ private let blurry = #""focus": {"tier": "blurry", "auto_tier": "blurry"}"#
     #expect(stageTileAccessibilityLabel(moved, verdict: .removed, stacked: 0, .en) == "p1.jpg, Left out, Blurred by movement")
     #expect(stageTileAccessibilityLabel(moved, verdict: .removed, stacked: 0, .sl) == "p1.jpg, Izpuščeno, Zamegljeno zaradi premika")
     let kept = try photo(2, sharp)
-    #expect(stageTileAccessibilityLabel(kept, verdict: .album, stacked: 2, .en) == "p2.jpg, In album, Stacked behind it: 2 photos")
-    #expect(stageTileAccessibilityLabel(kept, verdict: nil, stacked: 0, .en) == "p2.jpg, Not sorted yet")
+    #expect(stageTileAccessibilityLabel(kept, verdict: .album, stacked: 2, .en) == "p2.jpg, In album, Other frames of this moment: 2 photos")
+    #expect(stageTileAccessibilityLabel(kept, verdict: nil, stacked: 0, .en) == "p2.jpg, Not analysed yet")
     let out = try photo(3, sharp + #", "rejected": true"#)
-    #expect(stageTileAccessibilityLabel(out, verdict: .removed, stacked: 0, .en) == "p3.jpg, Left out, You left it out")
+    #expect(stageTileAccessibilityLabel(out, verdict: .removed, stacked: 0, .en) == "p3.jpg, Left out, By your choice")
 }
 
 @Test func gridTileLabelNamesEveryBadge() throws {
     let p = try photo(4, blurry + #", "faces": {"faces": 2, "eyes_closed": 1, "looking_away": 0}, "duplicate": {"group": 1, "category": "near", "keeper": false}"#)
     let label = gridTileAccessibilityLabel(p, .en)
     #expect(label.hasPrefix("p4.jpg, 17:48, Ana"))
-    #expect(label.contains("Not in album") && label.contains("Blurry"))
+    #expect(label.contains("Left out") && label.contains("Blurry"))
     #expect(label.contains("Eyes may be closed") && label.contains("Another frame of this moment is kept"))
     #expect(gridTileAccessibilityLabel(try photo(5, sharp), .en) == "p5.jpg, 17:48, Ana")
     #expect(gridTileAccessibilityLabel(try photo(6, sharp + #", "rejected": true"#), .sl).contains("Izpuščene"))
 }
 
 @Test func undoToastTexts() {
-    #expect(undoToastText(.putBack, count: 3, .en) == "Put back 3 photos")
+    #expect(undoToastText(.putBack, count: 3, .en) == "Put back in album: 3 photos")
     #expect(undoToastText(.putBack, count: 1, .sl) == "Vrnjeno v album: 1 fotografija")
-    #expect(undoToastText(.leaveOut, count: 1, .en) == "Left out 1 photo")
-    #expect(undoToastText(.keptInAlbum, count: 2, .sl) == "Ostane v albumu: 2 fotografiji")
+    #expect(undoToastText(.leaveOut, count: 1, .en) == "Left out: 1 photo")
+    #expect(undoToastText(.keptInAlbum, count: 2, .sl) == "Obdržano v albumu: 2 fotografiji")
 }

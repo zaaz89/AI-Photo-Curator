@@ -18,6 +18,9 @@ import SwiftUI
     @Published var scanning = Set<Int>()
     @Published var gathering: [Int: Gather] = [:]
     @Published var settled = false
+    /// M15 (3B, signature 2): counts the times the analysis really finished on screen (not a page opening on a
+    /// finished album), so the completion moment plays once per finish.
+    @Published private(set) var completions = 0
     @Published var act: Act = .idle
     @Published var images: [Int: NSImage] = [:]
     @Published var aspects: [Int: Double] = [:]
@@ -84,12 +87,15 @@ import SwiftUI
         queued = []; actPending = false
         lifting = []; scanning = []; gathering = [:]
         let ids = present(shown)
+        let arrivedBefore = arrived                     // empty: the page has only just opened
         arrived = ids
         revealed = Set(shown.filter(hasResults).map(\.id))
         // M13: while the analysis runs, frames of a settled day stack at once (no per-photo animation).
         stackedShown = lib.analysing ? Set(shown.filter { lib.sortStream.isSettled($0.id) }.map(\.id)) : ids
         act = .idle
+        let wasSettled = settled
         settled = !lib.analysing && !shown.isEmpty
+        if settled && !wasSettled && !arrivedBefore.isEmpty { completions += 1 }
         load(shown)
     }
 
@@ -157,6 +163,7 @@ import SwiftUI
         guard !lib.analysing else { return }
         if !settled && !shown.isEmpty && present(shown).isSubset(of: arrived) {
             animate(.settle) { settled = true; act = .idle }
+            completions += 1
         }
     }
 
@@ -421,6 +428,8 @@ struct SortingStage: View {
                                   lang: library.lang)
                         .modifier(LeadingAnchor(x: d.origin.x, y: d.origin.y + 11))
                 }
+                // Signature 2: one soft green glow around the album when the analysis finishes (once, not looping).
+                AlbumSettleGlow(rect: geo.albumRect, trigger: stage.completions)
                 ForEach(SortVerdict.trays, id: \.self) { v in
                     TrayCard(verdict: v, count: scene.trays[v]?.count ?? 0, rect: geo.trayRect(v), settled: stage.settled) { openTray = v }
                         .popover(isPresented: Binding(get: { openTray == v }, set: { if !$0 { openTray = nil } }),
@@ -618,6 +627,20 @@ struct SortingStage: View {
             .onTapGesture { tapped(p, scene) }
             .accessibilityAction { tapped(p, scene) }
             .accessibilityAction(named: library.tr("quickLook")) { preview(p.id, scene) }
+            .accessibilityActions { if stage.settled { albumActions(p, scene) } }
+    }
+
+    /// VoiceOver actions once the stage has settled (A2): a photo in the album can be left out, a photo in a
+    /// tray (left out, stacked) put back. "Have a look" photos are decided in their tray, which the tap opens.
+    @ViewBuilder private func albumActions(_ p: Photo, _ scene: StageScene) -> some View {
+        switch scene.places[p.id] {
+        case .album?:
+            Button(library.tr("leaveOut")) { library.offerUndo(.leaveOut, count: library.setInAlbum([p.id], false)) }
+        case .tray(let v, _)? where v != .check:
+            Button(library.tr("putBack")) { library.offerUndo(.putBack, count: library.setInAlbum([p.id], true)) }
+        default:
+            EmptyView()
+        }
     }
 
     /// A tray photo opens its tray, a photo to check opens "Have a look"; any other album photo is previewed in
@@ -684,24 +707,55 @@ struct StageGeometry {
 let stageColors: [Color] = [Color(red: 0.42, green: 0.36, blue: 1.0), Color(red: 0.0, green: 0.72, blue: 0.95),
                             Color(red: 0.98, green: 0.36, blue: 0.62), Color(red: 1.0, green: 0.62, blue: 0.2)]
 
+/// The stage's backdrop: a calm, static, neutral dark surface, so photos are judged in true colour (no coloured
+/// glows behind them, nothing drifting, no blur filter to re-rasterise). A faint top-to-bottom shading keeps it from
+/// looking flat; with Reduce Transparency or Increase Contrast it is one solid colour. Always opaque.
 struct StageBackground: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
-    @State private var move = false
+    static let base = Color(red: 0.07, green: 0.07, blue: 0.08)
     var body: some View {
-        ZStack {
-            Color(red: 0.05, green: 0.05, blue: 0.08)
-            ForEach(0..<4, id: \.self) { i in
-                Circle().fill(stageColors[i].opacity(StageInk.glowOpacity(contrast)))
-                    .frame(width: 560, height: 560)
-                    .offset(x: (move ? 1 : -1) * CGFloat([260, -320, 180, -120][i]),
-                            y: (move ? -1 : 1) * CGFloat([140, 90, -200, 220][i]))
-                    .blur(radius: 120)
+        Group {
+            if reduceTransparency || contrast == .increased {
+                Self.base
+            } else {
+                LinearGradient(colors: [Color(red: 0.11, green: 0.11, blue: 0.12), Self.base],
+                               startPoint: .top, endPoint: .bottom)
             }
         }
-        .onAppear { if !reduceMotion { withAnimation(Motion.ambient) { move = true } } }
         .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
+}
+
+/// Signature 2 (M15 3B): the album area breathes out once in green when the analysis finishes (≈ 0.5 s, fades in and
+/// out, never repeats). Plays when `trigger` changes; nothing at all under Reduce Motion (the check mark says it).
+private struct AlbumSettleGlow: View {
+    let rect: CGRect
+    let trigger: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if !reduceMotion {
+            KeyframeAnimator(initialValue: GlowFrame(), trigger: trigger) { v in
+                RoundedRectangle(cornerRadius: Radius.hero)
+                    .strokeBorder(StatusColor.kept.opacity(0.6 * v.light), lineWidth: 2)
+                    .background { RoundedRectangle(cornerRadius: Radius.hero).fill(StatusColor.kept.opacity(0.07 * v.light)) }
+                    .shadow(color: StatusColor.kept.opacity(0.45 * v.light), radius: Space.xl)
+            } keyframes: { _ in
+                KeyframeTrack(\.light) {
+                    CubicKeyframe(1, duration: 0.16)
+                    CubicKeyframe(0, duration: 0.38)
+                }
+            }
+            .frame(width: rect.width + Space.l, height: rect.height + Space.l)
+            .position(x: rect.midX, y: rect.midY)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+
+    struct GlowFrame { var light: Double = 0 }
 }
 
 private struct ScanBand: View {
@@ -740,6 +794,7 @@ private struct StageTile: View {
     var focused = false
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiate
     @Environment(\.colorSchemeContrast) private var contrast
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var corner: CGFloat { min(12, size.height * 0.12) }
 
@@ -808,7 +863,7 @@ private struct StageTile: View {
             }
         }
         .shadow(color: .black.opacity(lifted ? 0.6 : 0.3), radius: lifted ? 16 : 6, y: lifted ? 10 : 3)
-        .scaleEffect(lifted ? 1.08 : 1)
+        .scaleEffect(lifted && !reduceMotion ? 1.08 : 1)
         .accessibilityElement()
         .accessibilityLabel(stageTileAccessibilityLabel(photo, verdict: verdict, stacked: stacked, lang)
                             + (analysing ? ", " + Strings.text("m14c_analysingPhoto", lang) : ""))
@@ -928,6 +983,12 @@ private struct StageGrid: View {
             .accessibilityHint(library.tr("stageTileHint"))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { activate(p, verdict) }
+            .accessibilityActions {
+                // Every photo here is in the album; once the stage has settled VoiceOver can leave it out (A2).
+                if stage.settled {
+                    Button(library.tr("leaveOut")) { library.offerUndo(.leaveOut, count: library.setInAlbum([p.id], false)) }
+                }
+            }
     }
 }
 
@@ -1030,8 +1091,11 @@ private struct StageHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 16) {
+                // Signature 2 (M15 3B): when the analysis finishes on screen the arc closes in green, the sparkles
+                // become a check mark (symbol replace) that bounces once; the counters beside it roll to their totals.
                 AIRing(symbol: state.needsRestart ? "exclamationmark" : (stage.settled ? "checkmark" : "sparkles"), size: 46,
-                       spinning: library.analysing || stage.busy, progress: library.analysing ? activityFraction(library.job) : 1)
+                       spinning: library.analysing || stage.busy, progress: library.analysing ? activityFraction(library.job) : 1,
+                       complete: stage.settled && !state.needsRestart, completions: stage.completions)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).scaledFont(26, weight: .bold, relativeTo: .title).foregroundStyle(.white)
                         .lineLimit(1).minimumScaleFactor(0.7)
@@ -1055,6 +1119,7 @@ private struct StageHeader: View {
                     Text(String(format: library.tr("stageSummary"), summary.taken, summary.inAlbum))
                         .scaledFont(20, weight: .semibold, relativeTo: .title3).foregroundStyle(.white)
                         .contentTransition(.numericText())
+                        .motionTransition(.push(from: .bottom).combined(with: .opacity))
                     Spacer()
                     // Next / Resume / Try Again are the path's one primary button below the stage (M14a).
                     Button { library.showSorting(replay: true) } label: { Label(library.tr("replay"), systemImage: "arrow.counterclockwise") }

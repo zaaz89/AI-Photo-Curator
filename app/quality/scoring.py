@@ -77,6 +77,15 @@ def analyze_file(path: str) -> Optional[dict]:
     bgr, gray = _analyzer._load(path)
     if bgr is None:
         return None
+    return analyze_arrays(bgr, gray)
+
+
+def analyze_arrays(bgr, gray) -> dict:
+    """Focus, quality and ranking scores of pixels already at the analyzer's work size (one decode, M15)."""
+    global _analyzer
+    from photo_ranking_v3 import AdvancedPhotoAnalyzer
+    if _analyzer is None:
+        _analyzer = AdvancedPhotoAnalyzer()
     comp, rot, horizon, balance = _analyzer._composition(gray)
     tech, exposure, dr, tonal, wb, noise = _analyzer._technical(bgr, gray)
     sharp = _analyzer._sharpness(gray)
@@ -103,8 +112,42 @@ def _analyze_safe(path: str) -> Optional[dict]:
         return None
 
 
+_SHARED = None
+_SHARING = 0          # > 0 while an analysis keeps one pool open (`shared_pool`)
+
+
 def process_pool(n: int):
+    """The analysis-wide pool while one is open (`shared_pool`; started on first use), else a new pool."""
+    global _SHARED
+    if _SHARING:
+        if _SHARED is None:
+            _SHARED = ProcessPoolExecutor(WORKERS, mp_context=get_context('spawn'))
+            _SHARED.keep_open = True
+        return _SHARED
     return ProcessPoolExecutor(n, mp_context=get_context('spawn'))
+
+
+def shared_pool_active() -> bool:
+    return _SHARED is not None
+
+
+class shared_pool:
+    """One worker pool for a whole analysis (M15 speed): before, every stage of every day started its own spawn
+    pool (a fresh Python importing NumPy and OpenCV per worker, about 1-2 s each, some 20 times for a week's
+    trip). Started on first use, so a small album that never needs workers never starts one; `throttled_map`
+    leaves it open and it closes when the analysis ends."""
+    def __enter__(self):
+        global _SHARING
+        _SHARING += 1
+        return self
+
+    def __exit__(self, *exc):
+        global _SHARED, _SHARING
+        _SHARING -= 1
+        if _SHARING == 0 and _SHARED is not None:
+            _SHARED.shutdown(wait=False, cancel_futures=True)
+            _SHARED = None
+        return False
 
 
 def compute_quality(conn, progress: Optional[Callable] = None,

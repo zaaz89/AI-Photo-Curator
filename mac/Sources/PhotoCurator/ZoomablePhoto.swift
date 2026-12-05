@@ -4,7 +4,9 @@ import ImageIO
 import SwiftUI
 
 // M12d (UX audit #12, #19): real 100% zoom from the original. Z toggles between the whole photo and 100%
-// (one image pixel on one screen pixel), centred on the main face; drag to look around. Only the photo on
+// (one image pixel on one screen pixel), centred on the main face; drag to look around. R6: where the owner
+// passes `onZoomChange` (the quick review), a pinch zooms freely (whole photo up to twice 100%) and a double-click
+// toggles the whole photo / 100% on the clicked point. Only the photo on
 // screen is decoded at full size, off the main thread; until it is ready the 2048 px thumbnail is shown
 // enlarged with a spinner, and if the original can't be decoded that thumbnail stays (with a note).
 
@@ -49,11 +51,24 @@ struct ZoomablePhoto: View {
     let pixelWidth: Int?
     let zoomed: Bool
     @Binding var centre: ZoomPoint
+    /// Pinch and double-click ask the owner to change `zoomed` through this; nil (Survey) keeps Z-only zoom, so
+    /// the owner's own clicks on the photo are not delayed by a double-click recogniser.
+    var onZoomChange: (@MainActor (Bool) -> Void)? = nil
     @Environment(\.displayScale) private var displayScale
     @State private var original: DecodedOriginal?
     @State private var loading = false
     @State private var failed = false
     @State private var dragStart: ZoomPoint?
+    /// A pinched scale (relative to the whole photo) that wins over `zoomed`; nil: the whole photo or 100%.
+    @State private var freeScale: Double?
+    /// The live pinch while the fingers move (1 otherwise).
+    @State private var pinch: Double = 1
+    /// Set while a pinch tells the owner it is zoomed, so that `zoomed` turning true keeps the pinched scale.
+    @State private var keepPinchedScale = false
+
+    var interactive: Bool { onZoomChange != nil }
+    /// Larger than the whole photo: by Z, double-click or a pinch.
+    var magnified: Bool { zoomed || freeScale != nil }
 
     var body: some View {
         GeometryReader { g in
@@ -61,27 +76,32 @@ struct ZoomablePhoto: View {
             let fitted = ZoomMath.fit(ratio: shownRatio, in: view)
             // Before the original is ready: the engine's width; without that the thumbnail's 2048 px.
             let pixels = original.map { Double($0.image.width) } ?? Double(pixelWidth ?? 2048)
-            let factor = zoomed ? ZoomMath.actualPixelsFactor(pixelWidth: pixels, fittedWidth: fitted.width,
-                                                             displayScale: Double(displayScale)) : 1
+            let actual = ZoomMath.actualPixelsFactor(pixelWidth: pixels, fittedWidth: fitted.width,
+                                                     displayScale: Double(displayScale))
+            let factor = Self.clampScale((freeScale ?? (zoomed ? actual : 1)) * pinch, actual: actual)
             let content = ZoomSize(width: fitted.width * factor, height: fitted.height * factor)
-            let offset = zoomed ? ZoomMath.offset(centre: centre, content: content, view: view) : ZoomSize(width: 0, height: 0)
+            let enlarged = factor > 1.001
+            let offset = enlarged ? ZoomMath.offset(centre: centre, content: content, view: view) : ZoomSize(width: 0, height: 0)
             ZStack {
                 Thumbnail(url: url, side: 2048, fill: false)
-                if zoomed, let original {
+                if magnified, let original {
                     Image(decorative: original.image, scale: 1).resizable().interpolation(.high)
                 }
             }
             .frame(width: CGFloat(content.width), height: CGFloat(content.height))
-            .clipShape(.rect(cornerRadius: zoomed ? 0 : Radius.medium))
+            .clipShape(.rect(cornerRadius: enlarged ? 0 : Radius.medium))
             .offset(x: CGFloat(offset.width), y: CGFloat(offset.height))
             .frame(width: g.size.width, height: g.size.height)
             .clipped()
             .contentShape(.rect)
-            .gesture(drag(content: content, view: view), including: zoomed ? .all : .subviews)
+            .gesture(drag(content: content, view: view), including: enlarged ? .all : .subviews)
+            .simultaneousGesture(magnify(actual: actual), including: interactive ? .all : .subviews)
+            .simultaneousGesture(doubleClick(content: content, view: view), including: interactive ? .all : .subviews)
             .motionAnimation(.quick, value: zoomed)
+            .motionAnimation(.quick, value: freeScale)
         }
         .overlay {
-            if zoomed && loading {
+            if magnified && loading {
                 HStack(spacing: Space.m) {
                     ProgressView().controlSize(.small)
                     Text(library.tr("zoomLoading")).font(TypeRole.caption)
@@ -92,14 +112,65 @@ struct ZoomablePhoto: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if zoomed && failed {
+            if magnified && failed {
                 Text(library.tr("zoomFallback")).font(TypeRole.caption)
                     .padding(.horizontal, Space.l).padding(.vertical, Space.s)
                     .background(.ultraThinMaterial, in: .capsule)
                     .padding(.bottom, Space.l)
             }
         }
-        .task(id: zoomed) { await loadOriginal() }
+        .task(id: magnified) { await loadOriginal() }
+        // Z (or the owner resetting the zoom) goes back to the two fixed levels.
+        .onChange(of: zoomed) { _, _ in
+            if keepPinchedScale { keepPinchedScale = false } else { freeScale = nil }
+        }
+    }
+
+    /// Never smaller than the whole photo, never larger than twice 100% (or twice the whole photo for small ones).
+    static func clampScale(_ scale: Double, actual: Double) -> Double {
+        min(max(scale, 1), max(2, actual * 2))
+    }
+
+    /// Pinch (R6): follows the fingers live, then keeps the scale; pinching back to the whole photo ends the zoom.
+    func magnify(actual: Double) -> some Gesture {
+        MagnifyGesture()
+            .onChanged { v in
+                if !magnified && pinch == 1 { centre = .centre }
+                pinch = Double(v.magnification)
+            }
+            .onEnded { v in
+                let scale = Self.clampScale((freeScale ?? (zoomed ? actual : 1)) * Double(v.magnification), actual: actual)
+                pinch = 1
+                if scale <= 1.02 {
+                    freeScale = nil
+                    if zoomed { onZoomChange?(false) }
+                } else {
+                    freeScale = scale
+                    // The owner (Esc, Z, VoiceOver value) must know the photo is enlarged.
+                    if !zoomed, let onZoomChange {
+                        keepPinchedScale = true
+                        onZoomChange(true)
+                    }
+                }
+            }
+    }
+
+    /// Double-click (R6): 100% on the clicked point, or back to the whole photo.
+    func doubleClick(content: ZoomSize, view: ZoomSize) -> some Gesture {
+        SpatialTapGesture(count: 2)
+            .onEnded { v in
+                if magnified {
+                    freeScale = nil
+                    onZoomChange?(false)
+                } else {
+                    // The fitted photo is centred in the view: the click in its unit coordinates.
+                    let left = (view.width - content.width) / 2, top = (view.height - content.height) / 2
+                    let x = (Double(v.location.x) - left) / max(content.width, 1)
+                    let y = (Double(v.location.y) - top) / max(content.height, 1)
+                    centre = ZoomPoint(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+                    onZoomChange?(true)
+                }
+            }
     }
 
     var shownRatio: Double {
@@ -119,7 +190,7 @@ struct ZoomablePhoto: View {
     }
 
     func loadOriginal() async {
-        guard zoomed, original == nil, !failed, !loading else { return }
+        guard magnified, original == nil, !failed, !loading else { return }
         loading = true
         let decoded = await OriginalImage.load(url)
         // Kept even if the zoom was turned off meanwhile: the next Z on this photo is instant.

@@ -42,6 +42,11 @@ enum TypeRole {
     static var counter: Font { .system(size: 34, weight: .bold, design: .rounded).monospacedDigit() }
     /// Large symbol on hero and empty-state cards.
     static var heroSymbol: Font { .system(size: 44) }
+    /// Display titles (the album cover's name): big and confident. A point size, so text use goes through
+    /// `View.displayTitleFont()`, which scales it with the user's text size (M15 3A).
+    static let displaySize: CGFloat = 40
+    /// The album's numbers on its cover ("152", "4"): rounded, tabular digits so a rolling number keeps its width.
+    static var heroStat: Font { .system(.title, design: .rounded, weight: .semibold).monospacedDigit() }
 }
 
 /// Status colours. System colours, so light and dark appearance both work.
@@ -110,6 +115,11 @@ extension View {
         modifier(ScaledSystemFont(size: size, weight: weight, design: design, relativeTo: style))
     }
 
+    /// The display title (`TypeRole.displaySize`, bold), scaled with the user's text size like the large title.
+    func displayTitleFont() -> some View {
+        scaledFont(TypeRole.displaySize, weight: .bold, relativeTo: .largeTitle)
+    }
+
     /// The Sorting Stage and Quick Review stay dark in every system appearance (M12g, audit #31): one place
     /// for that decision. Increase Contrast is handled by `StageInk`, the glows and the tile outlines.
     func stageDarkSurface() -> some View {
@@ -136,4 +146,28 @@ enum StageInk {
     static func secondary(_ contrast: ColorSchemeContrast) -> Color { .white.opacity(secondaryOpacity(contrast)) }
     static func outline(_ contrast: ColorSchemeContrast) -> Color { .white.opacity(contrast == .increased ? 0.5 : 0.14) }
     static func glowOpacity(_ contrast: ColorSchemeContrast) -> Double { contrast == .increased ? 0.12 : 0.3 }
+}
+
+/// White text on the album's cover photo (visual audit F18, M15 3A). The photo stays a photo: no glass on it. A
+/// soft scrim at the bottom carries the text; Increase Contrast makes it stronger and the secondary text full
+/// white; Reduce Transparency turns the text area into an almost opaque dark band.
+enum HeroInk {
+    static func secondary(_ contrast: ColorSchemeContrast) -> Color { .white.opacity(contrast == .increased ? 1 : 0.86) }
+    /// Shadow under the display title, so a bright sky behind a short scrim never swallows it.
+    static func titleShadow(_ contrast: ColorSchemeContrast) -> Color { .black.opacity(contrast == .increased ? 0.5 : 0.3) }
+    static func scrim(_ contrast: ColorSchemeContrast, reduceTransparency: Bool) -> LinearGradient {
+        let stops: [Gradient.Stop]
+        if reduceTransparency {
+            stops = [.init(color: .clear, location: 0.1), .init(color: .black.opacity(0.88), location: 0.45),
+                     .init(color: .black.opacity(0.92), location: 1)]
+        } else if contrast == .increased {
+            stops = [.init(color: .clear, location: 0.15), .init(color: .black.opacity(0.55), location: 0.5),
+                     .init(color: .black.opacity(0.86), location: 1)]
+        } else {
+            // Eased: transparent over the top third, then a gentle ramp, so the photo reads as a photo.
+            stops = [.init(color: .clear, location: 0.3), .init(color: .black.opacity(0.22), location: 0.55),
+                     .init(color: .black.opacity(0.5), location: 0.78), .init(color: .black.opacity(0.72), location: 1)]
+        }
+        return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
+    }
 }

@@ -8,6 +8,8 @@ struct MainWindow: View {
     @State private var showInspector = true
     @State private var newEvent = false
     @State private var firstRunNewAlbum = false
+    /// The album's folders in a sheet (Folders in the path's primary bar, once the analysis has started).
+    @State private var showFolders = false
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -18,7 +20,8 @@ struct MainWindow: View {
             DetailPage()
                 .id(pageKey)
                 .transition(.opacity)
-                .motionAnimation(.settle, value: pageKey)
+                // A page change cross-fades (no spring, so nothing else changed with it bounces).
+                .motionAnimation(.fade, value: pageKey)
                 .navigationTitle(title)
                 .navigationSubtitle(subtitle)
                 .toolbar { toolbar }
@@ -26,42 +29,48 @@ struct MainWindow: View {
                 .searchFocused($searchFocused)
                 .onSubmit(of: .search) { library.runSearch() }
                 .onChange(of: library.searchFocusRequest) { _, _ in searchFocused = true }
+                // M15 3A: the one floating glass layer (undo toast, selection bar, the path's primary bar) over the
+                // detail column only, never over the inspector (no glass on glass). Pages scroll under it.
+                .overlay(alignment: .bottom) {
+                    FloatingControls(newEvent: $newEvent, showFolders: $showFolders)
+                }
                 .inspector(isPresented: Binding(get: { showInspector && !library.destination.isPage && !library.trips.isEmpty },
                                                 set: { showInspector = $0 })) {
                     InspectorView().inspectorColumnWidth(min: 260, ideal: 300, max: 380)
                 }
-                .overlay(alignment: .bottom) {
-                    VStack(spacing: Space.m) {
-                        UndoToast()
-                        if library.selection.count > 1 {
-                            SelectionBar(newEvent: $newEvent)
-                                .padding(.bottom, Space.xl)
-                                .motionTransition(.move(edge: .bottom).combined(with: .opacity))
-                        }
-                    }
-                    // Above the path's primary bar, never on top of it.
-                    .padding(.bottom, library.destination == .journey ? JourneyLayout.barHeight : 0)
-                }
+                // F8: the animations sit on the overlays they belong to, not on the whole page, so a grid or
+                // inspector change in the same transaction does not spring along.
                 .overlay(alignment: .top) {
                     VStack(spacing: Space.m) {
                         ErrorBannerHost()
                         MessageBanner()
                     }
+                    .motionAnimation(.arrive, value: library.errorBanner)
                 }
-                .motionAnimation(.arrive, value: library.errorBanner)
-                .motionAnimation(.arrive, value: library.selection.count > 1)
                 .sheet(isPresented: $newEvent) { NewEventSheet() }
+                .sheet(isPresented: $showFolders) { FoldersSheet() }
+                .onChange(of: library.shownTrip) { _, _ in showFolders = false }
+                // A6: the clock questions open over the path (never on a page without the rail and the primary).
+                .sheet(isPresented: $library.clocksSheet) { ClocksSheet() }
                 .quickLookPreview($library.quickLookURL, in: library.quickLookItems)
         }
         // Under the quick review nothing else takes keys or clicks (a hidden page would act on its own photos).
         .disabled(library.reviewFilter != nil)
-        .overlay { AIGlow(active: library.job.running && library.job.phase.isAI) }
         .overlay {
-            if let f = library.reviewFilter {
-                QuickReviewView(filter: f).transition(.opacity)
+            // Quick Review arrives from slightly smaller (0.96) and fades in, `arrive` motion; a plain cross-fade
+            // under Reduce Motion. Only this overlay animates, not the window behind it (F8).
+            ZStack {
+                if let f = library.reviewFilter {
+                    QuickReviewView(filter: f)
+                        // From a grid tile the photo itself flies (PhotoZoomLayer), so the review only fades.
+                        .motionTransition(library.reviewOpenedFrom == nil
+                                          ? AnyTransition.scale(scale: 0.96).combined(with: .opacity) : AnyTransition.opacity)
+                }
             }
+            .motionAnimation(.arrive, value: library.reviewFilter != nil)
         }
-        .motionAnimation(.settle, value: library.reviewFilter)
+        // M15 3B: the photo flying between a grid tile and Quick Review, above everything, never hit-testable.
+        .overlay { PhotoZoomLayer() }
         // M12f: a light haptic on keep / leave out / compare pick (Force Touch trackpads; nothing elsewhere).
         .sensoryFeedback(trigger: library.decisionPulse) { _, new in new.tick == 0 ? nil : new.kind.sensory }
         // M12f first run: once, skippable; "Create an Album" makes a new album after this sheet has closed.
@@ -70,6 +79,8 @@ struct MainWindow: View {
             FirstRunView(wantsNewAlbum: $firstRunNewAlbum)
         }
         .removeAlbumConfirmation()
+        // A4: VoiceOver hears each analysis phase once and the end of the analysis.
+        .analysisAnnouncements()
         .onAppear {
             if FirstRun.shouldShow(seen: UserDefaults.standard.bool(forKey: FirstRun.seenKey)) { library.firstRunPage = .what }
         }
@@ -160,8 +171,10 @@ struct MainWindow: View {
         if library.trips.isEmpty { return "" }
         switch library.destination {
         case .journey:
-            let j = library.journey
-            return String(format: library.tr("journeyStationOf"), library.shownStation.number) + " · " + j.status(library.lang)
+            // A3: the album's facts (dates, places), never a second status or progress readout.
+            let facts = albumSubtitle(library)
+            if !facts.isEmpty { return facts }
+            return library.photos.isEmpty ? "" : Strings.photos(library.photos.count, library.lang)
         case .settings: return library.tr("settingsSubtitle")
         case .moments, .chapters, .people: return library.albumName
         default:
@@ -171,6 +184,46 @@ struct MainWindow: View {
             }
             return s
         }
+    }
+}
+
+/// The window's one floating glass layer (M15 3A; visual audit F9, F10, hero 5). The undo toast, the selection bar
+/// and the path's primary bar float over the page in ONE `GlassEffectContainer` with glass ids, so their glass
+/// materialises out of and merges back into each other instead of stacking separate shapes. Inset from the window's
+/// edges and centred; the page scrolls underneath (it pads its content by `JourneyLayout.contentClearance`).
+/// Over the dark Sorting Stage the layer takes the dark appearance, like the stage itself. The animations sit here,
+/// on the layer (F8), not on the page.
+struct FloatingControls: View {
+    @EnvironmentObject var library: LibraryModel
+    @Environment(\.colorScheme) private var colorScheme
+    @Binding var newEvent: Bool
+    @Binding var showFolders: Bool
+    @Namespace private var glass
+
+    var body: some View {
+        let selecting = library.selection.count > 1
+        let journey: AlbumJourney? = library.destination == .journey && !library.trips.isEmpty ? library.journey : nil
+        let shown = journey?.shown(library.station)
+        let overStage = shown == .analysis && (journey?.input.folders ?? 0) > 0 && journey?.input.started == true
+        GlassEffectContainer(spacing: Space.m) {
+            VStack(spacing: Space.m) {
+                UndoToast(glass: glass)
+                if selecting {
+                    SelectionBar(newEvent: $newEvent, glass: glass)
+                        .motionTransition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                if let journey, let shown {
+                    JourneyPrimaryBar(journey: journey, shown: shown, showFolders: $showFolders, glass: glass)
+                        .motionTransition(.opacity)
+                }
+            }
+            .padding(.horizontal, JourneyLayout.barMargin)
+            .padding(.bottom, JourneyLayout.barMargin)
+        }
+        .environment(\.colorScheme, overStage ? .dark : colorScheme)
+        .motionAnimation(.arrive, value: selecting)
+        .motionAnimation(.arrive, value: library.undoToast)
+        .motionAnimation(.fade, value: journey == nil)
     }
 }
 
@@ -313,8 +366,9 @@ struct AlbumRow: View {
                 .clipShape(.rect(cornerRadius: Radius.small))
             VStack(alignment: .leading, spacing: Space.xxs) {
                 Text(trip.name).font(TypeRole.body.weight(.medium)).lineLimit(1)
+                // Prose, not a number: a cross-fade, not rolling letters (F14).
                 Text(status).font(TypeRole.caption).foregroundStyle(statusStyle(journey)).lineLimit(1)
-                    .contentTransition(.numericText())
+                    .contentTransition(.opacity)
             }
             Spacer(minLength: 0)
             if let p = journey?.ringProgress {
@@ -325,7 +379,7 @@ struct AlbumRow: View {
             }
         }
         .padding(.vertical, Space.xxs)
-        .motionAnimation(.settle, value: status)
+        .motionAnimation(.fade, value: status)
         .motionAnimation(.quick, value: journey?.ringProgress == nil)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(trip.name + ", " + status)
@@ -361,46 +415,6 @@ struct ProgressRing: View {
         }
         .motionAnimation(.settle, value: progress)
         .accessibilityHidden(true)
-    }
-}
-
-/// No album yet: one big New Album and a drop zone for folders (they become the new album's folders).
-struct EmptyAlbums: View {
-    @EnvironmentObject var library: LibraryModel
-    @State private var targeted = false
-
-    var body: some View {
-        VStack(spacing: Space.xxxl) {
-            VStack(spacing: Space.m) {
-                Image(systemName: "photo.stack").font(TypeRole.heroSymbol).foregroundStyle(.tint)
-                Text(library.tr("emptyTitle")).font(TypeRole.pageTitle)
-                Text(library.tr("emptyText")).font(.title3).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center).frame(maxWidth: 520)
-            }
-            Button { library.newAlbum() } label: {
-                Label(library.tr("newAlbumButton"), systemImage: "plus").padding(.horizontal, Space.l)
-            }
-            .buttonStyle(.glassProminent).controlSize(.extraLarge)
-            .keyboardShortcut(.defaultAction)
-            VStack(spacing: Space.s) {
-                Image(systemName: "folder.badge.plus").font(.title2).foregroundStyle(.tint)
-                    .symbolEffect(.bounce, value: targeted)
-                Text(library.tr("emptyDrop")).font(TypeRole.cardTitle)
-            }
-            .frame(maxWidth: 520, minHeight: 140)
-            .background {
-                RoundedRectangle(cornerRadius: Radius.large)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [7, 6]))
-                    .foregroundStyle(targeted ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
-                    .background(targeted ? Color.accentColor.opacity(0.08) : .clear, in: .rect(cornerRadius: Radius.large))
-            }
-            .dropDestination(for: URL.self) { urls, _ in library.newAlbum(with: urls); return true } isTargeted: { targeted = $0 }
-            .motionAnimation(.quick, value: targeted)
-            .accessibilityLabel(library.tr("emptyDrop"))
-            Label(library.tr("readOnlyNote"), systemImage: "lock.shield").font(TypeRole.supporting).foregroundStyle(.secondary)
-        }
-        .padding(Space.giant)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -440,15 +454,13 @@ struct MessageBanner: View {
         if let m = library.message {
             Text(m)
                 .font(.callout)
-                .padding(.horizontal, 14).padding(.vertical, 8)
+                .padding(.horizontal, Space.xl).padding(.vertical, Space.m)
                 .glassEffect(.regular, in: .capsule)
-                .padding(.top, 10)
+                .padding(.top, Space.l)
                 .motionTransition(.move(edge: .top).combined(with: .opacity))
-                .task(id: m) {
-                    AccessibilityNotification.Announcement(m).post()
-                    try? await Task.sleep(for: .seconds(4))
-                    withMotion(.fade) { library.message = nil }
-                }
+                .task(id: m) { AccessibilityNotification.Announcement(m).post() }
+                // A11: stays while the pointer is on it or VoiceOver runs.
+                .pausingAutoDismiss(id: m, after: 6) { withMotion(.fade) { library.message = nil } }
         }
     }
 }
@@ -485,7 +497,7 @@ struct DetailPage: View {
     @EnvironmentObject var library: LibraryModel
     var body: some View {
         if library.trips.isEmpty {
-            EmptyAlbums()
+            EmptyAlbumsState()
         } else {
             switch library.destination {
             case .journey: AlbumJourneyView()

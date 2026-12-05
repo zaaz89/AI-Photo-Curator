@@ -6,8 +6,10 @@ struct PhotoGrid: View {
     @EnvironmentObject var library: LibraryModel
     @FocusState private var focused: Bool
     @State private var columns = 4
-    private let spacing: CGFloat = 4
-    private let padding: CGFloat = 16
+    private let spacing: CGFloat = Space.xs
+    /// One horizontal inset for the tiles and the section headers (visual audit F13), so header text lines up with
+    /// the tiles' edge.
+    private let padding: CGFloat = Space.xl
 
     var body: some View {
         let sections = library.visibleSections
@@ -23,13 +25,7 @@ struct PhotoGrid: View {
                                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: spacing), count: columns),
                                               spacing: spacing) {
                                         ForEach(section.photos) { photo in
-                                            PhotoTile(photo: photo, selected: library.selection.contains(photo.id),
-                                                      isCursor: library.cursorId == photo.id,
-                                                      side: library.tileSize)
-                                                .frame(height: library.tileSize)
-                                                .id(photo.id)
-                                                .onTapGesture { tap(photo) }
-                                                .contextMenu { TileMenu(photo: photo) }
+                                            tile(photo)
                                         }
                                     }
                                     .padding(.horizontal, padding)
@@ -39,9 +35,14 @@ struct PhotoGrid: View {
                                 }
                             }
                         }
-                        .padding(.bottom, 90)
                     }
                 }
+                // M15 3A: edge to edge. The grid scrolls under the toolbar and under the floating selection bar; its
+                // last row clears the floating layer, and the content softens into the bar zone as it passes under.
+                // The floating layer grows by the selection bar while several photos are selected (it sits above the toast).
+                .contentMargins(.bottom, sections.isEmpty ? 0 : JourneyLayout.contentClearance
+                                + (library.selection.count > 1 ? Space.giant + Space.xxxl : 0), for: .scrollContent)
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
                 .onChange(of: library.cursor) { _, _ in
                     guard let id = library.cursorId else { return }
                     withMotion(.quick) { scroller.scrollTo(id) }
@@ -88,15 +89,51 @@ struct PhotoGrid: View {
             }
             return .handled
         }
+        // M15 3B: Return opens the cursor's photo in Quick Review with the zoom from its tile.
+        // Down only and without modifiers: a held Return does not reopen it, and ⌘Return stays the path's primary.
+        .onKeyPress(.return, phases: .down) { press in
+            guard press.modifiers.isEmpty, let id = library.cursorId else { return .ignored }
+            library.startReview(from: id)
+            return .handled
+        }
         .onKeyPress(.escape) {
             if library.quickLookURL != nil { library.quickLookURL = nil } else { library.clearSelection() }
             return .handled
         }
-        .onKeyPress(characters: CharacterSet(charactersIn: "0123"), phases: .down) { press in
-            guard press.modifiers.isEmpty else { return .ignored }
-            library.setFocus(["1": "sharp", "2": "soft", "3": "blurry"][press.characters])
-            return .handled
-        }
+        // M15b (R2): no digit keys in the grid (digits pick frames in Survey); the focus override is in the
+        // Inspector, under Advanced.
+    }
+
+    /// One tile. The tile itself gets plain values only (no `LibraryModel`), so it is re-evaluated when its own
+    /// photo or state changes, not on every job-progress tick (audit F1). Clicks, the context menu and the
+    /// VoiceOver actions are attached here and act on this tile's photo, never on the current selection (A2).
+    func tile(_ photo: Photo) -> some View {
+        let inAlbum = photo.goesToAlbumDespiteFocus
+        return PhotoTile(photo: photo, selected: library.selection.contains(photo.id),
+                         isCursor: library.cursorId == photo.id,
+                         side: library.tileSize,
+                         pending: library.isPending(photo),
+                         dimmed: photo.rejected && library.destination != .leftOut,
+                         lang: library.lang)
+            .equatable()
+            .frame(height: library.tileSize)
+            .photoZoomSource(photo.id)
+            // M15 3A: a small lift under the pointer (scale ≤ 1.02 and a soft shadow; under Reduce Motion the shadow only).
+            .hoverLift(radius: PhotoTile.radius)
+            .id(photo.id)
+            .onTapGesture { tap(photo) }
+            .contextMenu { TileMenu(photo: photo) }
+            .accessibilityAction { library.click(photo, modifiers: []) }
+            .accessibilityAction(named: Text(library.tr(inAlbum ? "leaveOut" : "keep"))) {
+                library.offerUndo(inAlbum ? .leaveOut : .putBack, count: library.setInAlbum([photo.id], !inAlbum))
+            }
+            .accessibilityAction(named: Text(library.tr(photo.favorite ? "unfavourite" : "favourite"))) {
+                library.mark([photo], ["favorite": .bool(!photo.favorite)], name: library.tr("favourite"))
+            }
+            .accessibilityAction(named: Text(library.tr("quickLook"))) {
+                library.click(photo, modifiers: [])
+                if library.quickLookURL == nil { library.toggleQuickLook() }
+            }
     }
 
     func columnCount(_ width: CGFloat) -> Int {
@@ -106,12 +143,13 @@ struct PhotoGrid: View {
     func tap(_ photo: Photo) {
         focused = true
         library.click(photo, modifiers: NSEvent.modifierFlags)
-        if NSApp.currentEvent?.clickCount == 2 { library.toggleQuickLook() }
+        // M15 3B: a double-click opens the photo in Quick Review, growing out of its tile (Space stays Quick Look).
+        if NSApp.currentEvent?.clickCount == 2 { library.startReview(from: photo.id) }
     }
 
     @ViewBuilder var emptyState: some View {
         if library.loading {
-            ProgressView()
+            LoadingTiles(side: library.tileSize, lang: library.lang)
         } else if library.trips.isEmpty {
             ContentUnavailableView {
                 Label(library.tr("noTripsTitle"), systemImage: "photo.stack")
@@ -132,18 +170,29 @@ struct SectionHeader: View {
     let section: PhotoSection
     var continuesDay = false           // another event of the same day: show only the event, smaller
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            if !continuesDay { Text(title).font(.title2.weight(.bold)) }
+        HStack(alignment: .firstTextBaseline, spacing: Space.m) {
+            if !continuesDay { Text(title).font(TypeRole.sectionTitle) }
             if let e = section.eventName, !e.isEmpty {
-                Text(e).font(continuesDay ? .headline : .title3).foregroundStyle(continuesDay ? .primary : .secondary)
+                Text(e).font(continuesDay ? TypeRole.cardTitle : .title3).foregroundStyle(continuesDay ? .primary : .secondary)
             }
             Spacer()
             Text(Strings.photos(section.photos.count, library.lang))
-                .font(.callout).foregroundStyle(.secondary)
+                .font(TypeRole.supporting).monospacedDigit().foregroundStyle(.secondary)
         }
-        .padding(.horizontal, 20).padding(.top, continuesDay ? 10 : 16).padding(.bottom, 8)
+        // F13: the same inset as the tiles (`PhotoGrid.padding`, Space.xl).
+        .padding(.horizontal, Space.xl).padding(.top, continuesDay ? Space.m : Space.xl).padding(.bottom, Space.m)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.background)
+        // No opaque band (F13): a pinned header fades the photos out under its text only while they scroll beneath
+        // it, like a scroll edge; at rest it sits on the window background and nothing covers a photo.
+        .background {
+            Rectangle().fill(.background)
+                .mask {
+                    LinearGradient(stops: [.init(color: .black, location: 0), .init(color: .black, location: 0.6),
+                                           .init(color: .clear, location: 1)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .allowsHitTesting(false)
+        }
         .accessibilityAddTraits(.isHeader)
     }
     var title: String {
@@ -156,52 +205,86 @@ struct SectionHeader: View {
     }
 }
 
-struct PhotoTile: View {
-    @EnvironmentObject var library: LibraryModel
+/// One photo in the grid. Plain values in, no `LibraryModel` (audit F1): a model change re-evaluates a tile only
+/// when one of these values changes (`.equatable()` at the call site). Actions are attached by `PhotoGrid.tile`.
+struct PhotoTile: View, Equatable {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let photo: Photo
     let selected: Bool
     let isCursor: Bool
     let side: CGFloat
+    /// Not analysed yet while a job runs: a static light scrim (no per-tile animation).
+    let pending: Bool
+    /// Left out, shown outside the Left Out view: dimmed, with a minus badge so the state is not opacity-only.
+    let dimmed: Bool
+    let lang: Lang
+
+    /// Corner radius of a grid tile, its selection ring and its hover shadow (continuous corners). Medium, not large:
+    /// tiles start at 110 pt, where a 16 pt corner would eat the photo.
+    static let radius = Radius.medium
+
+    nonisolated static func == (a: PhotoTile, b: PhotoTile) -> Bool {
+        a.photo == b.photo && a.selected == b.selected && a.isCursor == b.isCursor && a.side == b.side
+            && a.pending == b.pending && a.dimmed == b.dimmed && a.lang == b.lang
+    }
 
     var body: some View {
         Thumbnail(url: photo.fileURL, side: side)
-            .opacity(photo.rejected && library.destination != .leftOut ? 0.4 : 1)
-            .overlay { if library.isPending(photo) { Shimmer(reduceMotion: reduceMotion) } }
-            .clipShape(.rect(cornerRadius: 8))
-            .overlay(alignment: .topLeading) { badges.padding(7) }
+            .opacity(dimmed ? 0.4 : 1)
+            .overlay { if pending { Rectangle().fill(.white.opacity(0.12)).allowsHitTesting(false) } }
+            .clipShape(.rect(cornerRadius: Self.radius, style: .continuous))
+            .overlay(alignment: .topLeading) { badges.padding(Space.s) }
             .overlay(alignment: .topTrailing) {
                 if photo.favorite {
-                    Image(systemName: "heart.fill").foregroundStyle(.white).shadow(color: .black.opacity(0.5), radius: 3).padding(8)
+                    Image(systemName: "heart.fill").foregroundStyle(.white).shadow(color: .black.opacity(0.5), radius: 3).padding(Space.m)
                         .motionTransition(.scale.combined(with: .opacity))
                 }
             }
             .overlay(alignment: .bottomTrailing) {
                 if photo.isVideo {
                     Label(duration, systemImage: "play.fill").font(.caption2.weight(.semibold)).labelStyle(.titleAndIcon)
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(.black.opacity(0.55), in: .capsule).foregroundStyle(.white).padding(7)
+                        .padding(.horizontal, Space.s).padding(.vertical, Space.xxs)
+                        .background(.black.opacity(0.55), in: .capsule).foregroundStyle(.white).padding(Space.s)
                 }
             }
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(Color.accentColor, lineWidth: selected ? 4 : (isCursor ? 2 : 0))
-            }
+            .overlay { ring }
             .animation(Motion.animation(.quick, reduceMotion: reduceMotion), value: photo.favorite)
             .animation(Motion.animation(.quick, reduceMotion: reduceMotion), value: selected)
             .contentShape(.rect)
             .accessibilityElement()
             .accessibilityLabel(accessibilityText)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-            .accessibilityAction { library.click(photo, modifiers: []) }
+    }
+
+    func tr(_ key: String) -> String { Strings.text(key, lang) }
+
+    /// Selection: an accent ring with a thin light inner line, so it reads on dark and on bright photos alike; the
+    /// keyboard cursor alone is a thinner ring. Continuous corners, concentric with the tile.
+    @ViewBuilder var ring: some View {
+        let shape = RoundedRectangle(cornerRadius: Self.radius, style: .continuous)
+        if selected {
+            shape.strokeBorder(Color.accentColor, lineWidth: 3)
+                .overlay { shape.inset(by: 3).strokeBorder(.white.opacity(0.8), lineWidth: 1) }
+                .allowsHitTesting(false)
+                .transition(.opacity)
+        } else if isCursor {
+            shape.strokeBorder(Color.accentColor.opacity(0.8), lineWidth: 2)
+                .allowsHitTesting(false)
+        }
     }
 
     @ViewBuilder var badges: some View {
-        let auto = autoBadge(photo, library.lang)
-        HStack(spacing: 4) {
+        let auto = autoBadge(photo, lang)
+        HStack(spacing: Space.xs) {
+            // Left out (A20): a shape, not only the dimming.
+            if dimmed {
+                Image(systemName: "minus").font(.caption2.weight(.bold)).padding(Space.xs)
+                    .background(.black.opacity(0.55), in: .circle).foregroundStyle(.white)
+                    .help(tr("leftOut"))
+            }
             if let tier = photo.focus?.tier, tier != "sharp", !photo.isVideo {
-                Text(library.tr("tier_" + tier)).font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 6).padding(.vertical, 2)
+                Text(tr("tier_" + tier)).font(.caption2.weight(.semibold))
+                    .padding(.horizontal, Space.s).padding(.vertical, Space.xxs)
                     .background(tier == "blurry" ? StatusColor.removedFill : StatusColor.look, in: .capsule)
                     .foregroundStyle(tier == "blurry" ? StatusColor.onRemoved : StatusColor.onLook)
                     .help(auto?.kind == .blurry ? auto?.reason ?? "" : "")
@@ -218,14 +301,14 @@ struct PhotoTile: View {
                     .help(auto.reason)
             }
             if (photo.faces?.eyesClosed ?? 0) > 0 {
-                Image(systemName: "eye.slash.fill").font(.caption2).padding(4)
+                Image(systemName: "eye.slash.fill").font(.caption2).padding(Space.xs)
                     .background(StatusColor.look, in: .circle).foregroundStyle(StatusColor.onLook)
-                    .help(library.tr("eyesClosed"))
+                    .help(tr("eyesClosed"))
             }
             if photo.duplicate?.keeper == false {
-                Image(systemName: "square.stack.3d.up.fill").font(.caption2).padding(4)
+                Image(systemName: "square.stack.3d.up.fill").font(.caption2).padding(Space.xs)
                     .background(.black.opacity(0.55), in: .circle).foregroundStyle(.white)
-                    .help(library.tr("extraFrame"))
+                    .help(tr("extraFrame"))
             }
         }
     }
@@ -237,30 +320,9 @@ struct PhotoTile: View {
 
     /// File, time, owner and every status the badges show (CuratorCore, tested), so colour is not the only cue.
     var accessibilityText: String {
-        let base = gridTileAccessibilityLabel(photo, library.lang)
-        guard let auto = autoBadge(photo, library.lang) else { return base }
+        let base = gridTileAccessibilityLabel(photo, lang)
+        guard let auto = autoBadge(photo, lang) else { return base }
         return base + ", " + auto.reason
-    }
-}
-
-/// A light sweep over photos the engine is still analysing.
-struct Shimmer: View {
-    let reduceMotion: Bool
-    var body: some View {
-        if reduceMotion {
-            Rectangle().fill(.white.opacity(0.12))
-        } else {
-            TimelineView(.animation) { ctx in
-                let t = ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
-                GeometryReader { g in
-                    LinearGradient(colors: [.clear, .white.opacity(0.28), .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: g.size.width * 0.6)
-                        .offset(x: (g.size.width * 1.6) * t - g.size.width * 0.6)
-                        .blendMode(.plusLighter)
-                }
-            }
-            .allowsHitTesting(false)
-        }
     }
 }
 
@@ -272,6 +334,7 @@ struct TileMenu: View {
         Button(library.tr(photo.rejected ? "keep" : "leaveOut")) { ensure(); library.toggleLeaveOut() }
         Divider()
         Button(library.tr("quickLook")) { ensure(); library.toggleQuickLook() }
+        Button(library.tr("reviewFromHere")) { library.startReview(from: photo.id) }
         Button(library.tr("showInFinder")) { NSWorkspace.shared.activateFileViewerSelecting([photo.fileURL]) }
     }
     /// A right-click on a photo outside the selection acts on that photo only.

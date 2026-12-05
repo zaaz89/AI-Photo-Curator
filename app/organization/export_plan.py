@@ -49,6 +49,9 @@ from datetime import datetime, timedelta
 TEMPLATES = ('default', 'original', 'place', 'trip')
 FOLDERS = ('day', 'date', 'event', 'place', 'flat')
 DUPLICATES = ('skip', 'alternatives', 'include')
+# What the metadata writer may add to the copies besides time, place and favourite (M15). All on by default;
+# none of it is written unless the export writes metadata at all (Google Photos preset or write_metadata).
+META_FEATURES = ('fill_location', 'video_dates', 'keywords')
 SELECTIONS = ('all', 'no_blurry', 'best')
 INVALID = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
 
@@ -82,6 +85,7 @@ def _event_part(r, place: str) -> str:
 def _rows(conn):
     return conn.execute(
         "SELECT a.id, a.filename, a.ext, a.kind, a.size, a.sha256, a.source_id, s.path || '/' || a.rel_path AS path, "
+        'a.gps_lat, a.gps_lon, '
         'c.local_time, c.confidence, c.rule, c.offset_minutes, '
         'c.sort_key + COALESCE(cc.applied_s, 0) AS t, COALESCE(cc.applied_s, 0) AS shift, '
         'p.name AS place_name, p.label AS place_label, p.precision AS place_precision, p.region, p.country, '
@@ -130,7 +134,8 @@ def google_photos_options() -> dict:
 
 
 def plan_export(conn, template: str = 'default', folders: str = 'day', duplicates: str = 'skip',
-                selection: str = 'all', topn: int = 50, weights: dict | None = None) -> dict:
+                selection: str = 'all', topn: int = 50, weights: dict | None = None,
+                features: dict | None = None) -> dict:
     if template not in TEMPLATES:
         raise ValueError(f'template must be one of {TEMPLATES}')
     if folders not in FOLDERS:
@@ -156,8 +161,10 @@ def plan_export(conn, template: str = 'default', folders: str = 'day', duplicate
     if selection == 'best':
         from app.quality.scoring import best_photos
         keep_only = {b['id'] for b in best_photos(conn, weights, topn, frozenset(kept_too))}
-    trip = clean_part(conn.execute('SELECT name FROM collection WHERE id = 1').fetchone()[0]) or 'Collection'
+    album_name = conn.execute('SELECT name FROM collection WHERE id = 1').fetchone()[0]
+    trip = clean_part(album_name) or 'Collection'
     rows = _rows(conn)
+    ctx = _meta_context(rows, album_name, features)
     pairs = _pairs(conn)
     skip_dups = _non_keepers(conn, kept_too)
     warnings = Counter()
@@ -253,7 +260,7 @@ def plan_export(conn, template: str = 'default', folders: str = 'day', duplicate
                 parts = [trip, f'Day-{day_no[dt.date()]}', clean_part(r['event_name'] or ''), n]
             stem = '_'.join(p for p in parts if p)
         stems[r['id']] = (folder, stem)
-        entries.append(_entry(r, folder, stem, r['id'] in skip_dups, meta=_meta(r, dt, r['id'] in favorites)))
+        entries.append(_entry(r, folder, stem, r['id'] in skip_dups, meta=_meta(r, dt, r['id'] in favorites, ctx)))
 
     for sec, pri in pairs.items():
         r = by_id.get(sec)
@@ -263,7 +270,8 @@ def plan_export(conn, template: str = 'default', folders: str = 'day', duplicate
             why[sec] = why.get(pri, 'extra_frames')
             continue
         folder, stem = stems[pri]
-        entries.append(_entry(r, folder, stem, False, paired_with=pri))
+        entries.append(_entry(r, folder, stem, False, paired_with=pri,
+                              meta=_video_meta(r, _local_dt(r), ctx) if r['kind'] == 'video' else None))
         warnings['paired files kept together'] += 1
 
     if excluded_by_selection:
@@ -287,12 +295,87 @@ def plan_export(conn, template: str = 'default', folders: str = 'day', duplicate
     return {'trip': trip, 'template': template, 'folders': folders, 'duplicates': duplicates, 'selection': selection,
             'files': len(entries), 'bytes': total, 'folders_count': len({os.path.dirname(e['dest']) for e in entries}),
             'warnings': dict(warnings), 'counts': counts, 'photo_counts': photo_counts, 'secondaries': sorted(pairs),
+            'metadata_features': ctx['features'], 'metadata_summary': _meta_summary(entries, ctx),
             'entries': entries}
 
 
-def _meta(r, dt, favorite) -> dict:
-    """What the Google Photos export writes into a copy (photos only): corrected time, place, favourite.
+def meta_features(features: dict | None = None) -> dict:
+    """The M15 switches, all on unless the request turns one off (unknown keys are ignored)."""
+    f = {k: True for k in META_FEATURES}
+    for k, v in (features or {}).items():
+        if k in f and v is not None:
+            f[k] = bool(v)
+    return f
+
+
+def _meta_context(rows, album_name, features) -> dict:
+    from app.organization.location_fill import Donors
+    feats = meta_features(features)
+    donors = None
+    if feats['fill_location']:
+        # Only GPS photos whose time is comparable (time zone known): their t is UTC plus the clock correction.
+        donors = Donors({'id': r['id'], 't': r['t'], 'lat': r['gps_lat'], 'lon': r['gps_lon']} for r in rows
+                        if r['t'] is not None and r['offset_minutes'] is not None and r['confidence'] != 'unknown')
+    return {'features': feats, 'album': str(album_name or '').strip(), 'donors': donors,
+            'by_id': {r['id']: r for r in rows}, 'not_filled': Counter(), 'video_skipped': Counter()}
+
+
+def _meta_summary(entries, ctx) -> dict:
+    """Counts for the export sheet, over the files in the export (what is written when metadata is on)."""
+    from app.organization.metadata_writer import VIDEO_EXTS
+    metas = [e['meta'] for e in entries if e.get('meta')]
+    videos_fixed = sum(1 for e in entries if (e.get('meta') or {}).get('video_utc')
+                       and os.path.splitext(e['dest'])[1].lower() in VIDEO_EXTS)
+    return {'dates_fixed': sum(1 for m in metas if m.get('datetime')),
+            'favorites': sum(1 for m in metas if m.get('favorite')),
+            'place_from_gps': sum(1 for m in metas if (m.get('city') or m.get('country')) and not m.get('location_from')),
+            'location_filled': sum(1 for m in metas if m.get('location_from')),
+            'location_not_filled': dict(ctx['not_filled']),
+            'video_dates_fixed': videos_fixed,
+            'video_dates_skipped': dict(ctx['video_skipped']),
+            'with_keywords': sum(1 for m in metas if m.get('keywords'))}
+
+
+def _keywords(*parts) -> list[str]:
+    """Trimmed, one space, no duplicates (case-insensitive), order kept."""
+    out, seen = [], set()
+    for p in parts:
+        k = ' '.join(str(p or '').split())
+        if k and k.casefold() not in seen:
+            seen.add(k.casefold())
+            out.append(k)
+    return out
+
+
+def _video_meta(r, dt, ctx) -> dict:
+    """A camera video with a corrected clock: its QuickTime dates (UTC) and Keys:CreationDate (with offset)."""
+    if not ctx['features']['video_dates'] or not r['shift'] or dt is None:
+        return {}
+    off = r['offset_minutes']
+    if off is None:
+        ctx['video_skipped']['time_zone_unknown'] += 1          # UTC cannot be computed without the offset
+        return {}
+    ext = (os.path.splitext(r['filename'])[1] or r['ext'] or '').lower()
+    from app.organization.metadata_writer import VIDEO_EXTS
+    if ext not in VIDEO_EXTS:
+        # Kept in the plan so the manifest records why this copy keeps its wrong date (the writer skips it).
+        ctx['video_skipped']['format_not_writable'] += 1
+    utc = dt - timedelta(minutes=off)
+    return {'video_utc': utc.strftime('%Y:%m:%d %H:%M:%S'),
+            'video_local': dt.strftime('%Y:%m:%d %H:%M:%S') + _fmt_offset(off)}
+
+
+def _fmt_offset(off: int) -> str:
+    return f"{'+' if off >= 0 else '-'}{abs(off) // 60:02d}:{abs(off) % 60:02d}"
+
+
+def _meta(r, dt, favorite, ctx=None) -> dict:
+    """What the Google Photos export writes into a copy: corrected time, place, favourite; M15: a location
+    borrowed from the phone, keywords, and for videos the corrected dates.
     No description (decided 2026-11-16): Google Photos writes its own."""
+    ctx = ctx or _meta_context([], '', None)
+    if r['kind'] == 'video':
+        return _video_meta(r, dt, ctx)
     if r['kind'] != 'image':
         return {}
     m = {}
@@ -300,13 +383,36 @@ def _meta(r, dt, favorite) -> dict:
     if dt is not None and (r['shift'] or (off is not None and r['rule'] != 'exif_dto_offset')):
         m['datetime'] = dt.strftime('%Y:%m:%d %H:%M:%S')
         if off is not None:
-            m['offset'] = f"{'+' if off >= 0 else '-'}{abs(off) // 60:02d}:{abs(off) % 60:02d}"
-    if r['place_precision'] == 'in' and r['place_name']:     # 'near X' is not written as city X
-        m['city'] = r['place_name']
-    if r['place_precision'] in ('in', 'near', 'region') and r['country']:
-        m['country'] = r['country']
+            m['offset'] = _fmt_offset(off)
+    place = r
+    if ctx['donors'] is not None and r['gps_lat'] is None and r['gps_lon'] is None:
+        if dt is None:
+            ctx['not_filled']['no_time'] += 1
+        elif r['offset_minutes'] is None:
+            ctx['not_filled']['time_zone_unknown'] += 1           # its time cannot be compared with the phone's
+        else:
+            got = ctx['donors'].infer(r['t'])
+            if got['ok']:
+                donor = ctx['by_id'][got['from_id']]
+                m['gps'] = {'lat': got['lat'], 'lon': got['lon']}
+                m['location_from'] = {'asset_id': donor['id'], 'name': donor['filename'], 'gap_s': got['gap_s'],
+                                      'gps_photos_nearby': got['nearby']}
+                place = donor
+            else:
+                ctx['not_filled'][got['reason']] += 1
+    if place['place_precision'] == 'in' and place['place_name']:     # 'near X' is not written as city X
+        m['city'] = place['place_name']
+    if place['place_precision'] in ('in', 'near', 'region') and place['country']:
+        m['country'] = place['country']
     if favorite:
         m['favorite'] = True
+    if ctx['features']['keywords']:
+        # A chapter name only when the owner named it: automatic names are "place, part of day", and the
+        # place is already a keyword ("morning" or "Evening" as a keyword only clutters Apple Photos' list).
+        chapter = r['event_name'] if r['event_source'] == 'user' else None
+        kw = _keywords(ctx['album'], chapter, m.get('city'), m.get('country'))
+        if kw:
+            m['keywords'] = kw
     return m
 
 
@@ -332,7 +438,7 @@ def run_export(conn, dest_root: str, plan: dict, resume_dir: str | None = None, 
         import json
         from app.organization.metadata_writer import write_into_copies
         if progress:
-            progress('Writing time and place into the copies', 0, 0)
+            progress('Writing time, place and keywords into the copies', 0, 0)
         work = [{'dest': it['dest'], 'meta': e['meta']} for it, e in zip(res.items, plan['entries'])
                 if it['status'] == 'verified' and e.get('meta')]
         res.metadata = write_into_copies(res.job_dir, work, roots)
@@ -343,10 +449,16 @@ def run_export(conn, dest_root: str, plan: dict, resume_dir: str | None = None, 
             if w and 'metadata_written' in w:
                 it['metadata_written'] = w['metadata_written']
                 it['metadata_verified'] = w['metadata_verified']
+                if w['metadata_written'].get('location_from'):
+                    # The location was borrowed from another photo of the album taken at the same time.
+                    it['location_inferred'] = {**w['metadata_written']['location_from'], 'inferred': True}
                 from app.safety.safe_export import sha256_file
                 it['sha256_dest_after_metadata'] = sha256_file(it['dest'])
             elif w and 'metadata_error' in w:
                 it['metadata_error'] = w['metadata_error']
+            for k in ('metadata_skipped', 'location_skipped'):
+                if w and k in w:
+                    it[k] = w[k]
         m['metadata'] = res.metadata
         from app.safety.safe_export import _write_manifest
         from pathlib import Path as _P

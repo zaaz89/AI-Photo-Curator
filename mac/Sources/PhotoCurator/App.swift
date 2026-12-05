@@ -39,14 +39,13 @@ struct PhotoCuratorApp: App {
         .defaultSize(width: 1440, height: 900)
         .windowToolbarStyle(.unified)
         .handlesExternalEvents(matching: ["photocurator"])     // the background channel goes to this window, never a new one
-        .commands { AppCommands(library: library, engine: engine) }
-
-        Window(library.tr("classicView"), id: "classic") {
-            ClassicWebView(url: URL(string: "http://127.0.0.1:5014/")!)
-                .frame(minWidth: 900, minHeight: 600)
+        .commands {
+            // M15b: the standard View menu items for the sidebar (⌃⌘S) and the inspector (⌃⌘I).
+            SidebarCommands()
+            InspectorCommands()
+            AppCommands(library: library, engine: engine)
         }
-        .defaultSize(width: 1300, height: 860)
-        .keyboardShortcut("k", modifiers: [.command, .shift])     // the system lists the window in the Window menu
+        // M15b: the Classic web window is gone (the web page is frozen); `ClassicWebView` is unused now.
 
         Settings { SettingsView().environmentObject(library) }
     }
@@ -62,7 +61,7 @@ struct AppCommands: Commands {
             Button(library.tr("newAlbumButton")) { library.newAlbum() }.keyboardShortcut("n")
         }
         CommandMenu(library.tr("albumMenu")) {
-            // The path's stations (M14a): ⌘1 … ⌘4. A station ahead of the album opens the current one.
+            // The path's steps (M15b): ⌘1 … ⌘3. A station ahead of the album opens the current one.
             ForEach(JourneyStation.allCases) { s in
                 Button(s.title(library.lang)) { library.open(station: s) }
                     .keyboardShortcut(KeyEquivalent(Character(String(s.menuDigit))))
@@ -93,7 +92,8 @@ struct AppCommands: Commands {
         }
         CommandMenu(library.tr("photoMenu")) {
             // K, X, F, B and Space work in the photo grid (see PhotoGrid); here they are listed for the menu.
-            // K / X are the grid's keep / leave out, the same family as → / ← in the quick review (M12e, #18).
+            // K / X / F are one key family in the grid, the quick review and Survey (M12e #18, M15b R2); the grid
+            // has no digit keys (the focus override is in the Inspector).
             Button(library.tr("keepInAlbum") + "  (K)") { library.keepTargets() }
             Button(library.tr("leaveOut") + "  (X)") { library.leaveOutTargets() }
             Button(library.tr("favourite") + "  (F)") { library.toggleFavourite() }
@@ -104,8 +104,8 @@ struct AppCommands: Commands {
         }
         CommandGroup(replacing: .undoRedo) {
             // In the quick review ⌘Z is Back: it shows the photo again and undoes its decision.
-            // Otherwise Undo and Redo go through the responder chain as usual, so a text field, a sheet or the
-            // Classic window undoes its own change, never the main window's last mark by mistake.
+            // Otherwise Undo and Redo go through the responder chain as usual, so a text field or a sheet undoes
+            // its own change, never the main window's last mark by mistake.
             Button(library.reviewFilter != nil ? library.tr("back") : library.tr("undo")) {
                 if library.reviewFilter != nil { library.reviewUndoRequest += 1 }
                 else { NSApp.sendAction(Selector(("undo:")), to: nil, from: nil) }

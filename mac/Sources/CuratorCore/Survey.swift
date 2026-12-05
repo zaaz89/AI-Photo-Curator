@@ -399,16 +399,9 @@ public func surveyLayout(ratios: [Double], width: Double, height: Double, below:
     return SurveyLayout(height: max(min(minHeight, focused), focused * 0.6), focusedHeight: focused, filmstrip: true)
 }
 
-// MARK: first-time coach
-
-public enum SurveyCoach {
-    /// UserDefaults key: the coach overlay was shown once.
-    public static let seenKey = "surveyCoachSeen.v1"
-    public static func shouldShow(seen: Bool) -> Bool { !seen }
-}
-
 /// What opens a Survey: the moments, and whether it was opened on its own (closing it closes the review too)
-/// or as the first part of the question review (the single review of the other photos follows).
+/// or as the first part of the question review (the single review of the other photos follows). M15b (R1): Survey
+/// is the only place a moment is decided; the Moments page opens it at the chosen moment (`ordered: false`).
 public struct SurveyRequest: Equatable, Sendable {
     public let moments: [SurveyMoment]
     public let standalone: Bool

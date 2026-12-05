@@ -8,7 +8,8 @@ import CuratorCore
 
 extension View {
     /// Lifts a card a little under the pointer: subtle scale and a deeper shadow, `quick` motion. Under Reduce
-    /// Motion only the shadow changes (no scale). Never blocks clicks: it only reads hover.
+    /// Motion only the shadow changes (no scale). Never blocks clicks: it only reads hover. The lifted view is drawn
+    /// above its neighbours (zIndex), so a grid tile's lift is never hidden under the next tile (M15 3A).
     func hoverLift(_ enabled: Bool = true, radius: CGFloat = Radius.card) -> some View {
         modifier(HoverLift(enabled: enabled, radius: radius))
     }
@@ -26,6 +27,7 @@ private struct HoverLift: ViewModifier {
             .shadow(color: .black.opacity(lifted ? 0.14 : 0), radius: lifted ? 16 : 0, y: lifted ? 8 : 0)
             .scaleEffect(lifted && !reduceMotion ? 1.015 : 1)
             .animation(Motion.animation(.quick, reduceMotion: reduceMotion), value: lifted)
+            .zIndex(lifted ? 1 : 0)
             .onHover { inside in if enabled { over = inside } else if over { over = false } }
     }
 }

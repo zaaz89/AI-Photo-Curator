@@ -283,6 +283,11 @@ MIGRATIONS = [
         settled_at TEXT NOT NULL
     );
     """,
+    # 14: why a folder gave no photos (owner 2026-11-26: "Toskana 2026" showed 0 photos): what the importer
+    # skipped (unreadable folders, iCloud-only files, unsupported types) and a reason code, as JSON.
+    """
+    ALTER TABLE sources ADD COLUMN read_json TEXT;
+    """,
 ]
 
 

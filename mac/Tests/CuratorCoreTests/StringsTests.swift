@@ -87,3 +87,39 @@ import Testing
     }
     #expect(String(format: Strings.text("chipProgress", .en), 3, 10) == "3 of 10 photos read")
 }
+
+// Polish pass (a11y-copy audit §2–3): export counts use the plural helper, never "1 files" or "2 datotek".
+@Test func fileAndFolderCounts() {
+    #expect(Strings.count(1, .file, .en) == "1 file" && Strings.count(3, .file, .en) == "3 files")
+    #expect(Strings.count(1, .file, .sl) == "1 datoteka" && Strings.count(2, .file, .sl) == "2 datoteki")
+    #expect(Strings.count(3, .file, .sl) == "3 datoteke" && Strings.count(5, .file, .sl) == "5 datotek")
+    #expect(Strings.count(1, .folder, .en) == "1 folder" && Strings.count(2, .folder, .sl) == "2 mapi")
+    #expect(Strings.count(4, .folder, .sl) == "4 mape" && Strings.count(11, .folder, .sl) == "11 map")
+    #expect(String(format: Strings.text("pairedFiles", .sl), Strings.count(2, .file, .sl)) == "+2 datoteki v paru (Live Photo, RAW)")
+}
+
+/// Slovenian never assumes the owner's gender ("izbral si", "izpustil ti"): the app speaks in neutral forms.
+@Test func slovenianIsGenderNeutral() throws {
+    let gendered = try Regex(#"(?i)\b\w+(al|il|el)a? (si|ti)\b"#)
+    for (key, pair) in Strings.table {
+        #expect(pair.1.firstMatch(of: gendered) == nil, "gendered Slovenian in \(key): \(pair.1)")
+    }
+}
+
+/// Engine and developer jargon stays out of what the owner reads (Details and the log may still show it).
+@Test func noEngineJargonInUserText() {
+    for (key, pair) in Strings.table {
+        for text in [pair.0, pair.1] {
+            for word in ["manifest.json", "uv sync", "Background Service", "background service", "storitev v ozadju", "Storitev v ozadju"] {
+                #expect(!text.contains(word), "\(key) says \(word)")
+            }
+        }
+    }
+}
+
+/// One word per concept (glossary): "Survey" is Compare, "Have a look" is Questions.
+@Test func glossaryTerms() {
+    #expect(Strings.text("compare", .en) == "Compare" && Strings.text("compare", .sl) == "Primerjava")
+    #expect(Strings.text("tray_check", .en) == "Questions" && Strings.text("tray_check", .sl) == "Vprašanja")
+    #expect(Strings.text("itsFine", .en) == "Keep" && Strings.text("replay", .sl) != Strings.text("redo", .sl))
+}

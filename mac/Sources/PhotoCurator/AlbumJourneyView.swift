@@ -2,47 +2,71 @@ import AppKit
 import CuratorCore
 import SwiftUI
 
-// M14a "one album, one path". An album is one journey with four stations (Photos, Analysis, Questions, Album),
-// a slim rail at the top and ONE primary button at the bottom. Where the album is comes from `AlbumJourney`
-// (CuratorCore, pure and tested); this file only draws it. See notes/m14a-journey.md.
+// M14a "one album, one path"; M15b: three steps (Analysis, Questions, Album). The old Photos step is the empty and
+// adding state of Analysis (F3): folders are dropped there and the analysis starts by itself. A slim rail at the
+// top and ONE primary button at the bottom. Where the album is comes from `AlbumJourney` (CuratorCore, pure and
+// tested); this file only draws it. See notes/m14a-journey.md and notes/m15-apple-polish.md.
 
+/// The floating glass layer's measures (M15 3A). The rail floats at the top, the primary bar at the bottom; the step
+/// under them fills the window and its scroll content passes beneath both (safe-area padding, not a layout gap).
 enum JourneyLayout {
-    /// Height of the primary bar; toasts and the selection bar float above it.
-    static let barHeight: CGFloat = 84
+    /// Minimum height of the floating primary bar (a glass capsule; the status line, its hint and the button).
+    static let barHeight: CGFloat = 64
+    /// Gap between the floating layer and the window's bottom edge (and between its pieces and the side edges).
+    static let barMargin: CGFloat = Space.xl
+    /// The primary bar's widest: centred and calm on wide windows, never a full-width strip.
+    static let barMaxWidth: CGFloat = 760
+    /// Bottom safe-area padding of content under the floating layer: the bar, its margin and some air, so the last
+    /// row scrolls clear of the glass. Photo grids use it too (room for the selection bar).
+    static let contentClearance: CGFloat = barHeight + barMargin + Space.l
+    /// The rail's height before it has been measured (it follows the text size).
+    static let railEstimate: CGFloat = 44
 }
 
-/// The album's path: rail, the station on screen, the primary bar.
+/// The album's path: rail, the step on screen, the primary bar.
 struct AlbumJourneyView: View {
     @EnvironmentObject var library: LibraryModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// The station shown before the last change (sets the direction of the horizontal settle).
-    @State private var lastShown: JourneyStation = .photos
-    /// The station whose completion moment plays (≤ 0.6 s, never blocks).
+    /// The step shown before the last change (sets the direction of the horizontal settle).
+    @State private var lastShown: JourneyStation = .analysis
+    /// The step whose completion moment plays (≤ 0.6 s, never blocks).
     @State private var completing: JourneyStation?
+    /// The floating rail's measured height: the step's top safe area (the step scrolls under the rail).
+    @State private var railHeight = JourneyLayout.railEstimate
 
-    /// The album and its current station, so a change of album never plays a completion moment.
+    /// The album and its current step, so a change of album never plays a completion moment.
     struct Key: Equatable { let trip: String?; let station: JourneyStation }
 
     var body: some View {
         let journey = library.journey
         let shown = journey.shown(library.station)
         let forward = shown >= lastShown
-        VStack(spacing: 0) {
+        // F3: before the analysis has started (or with no folder left) the Analysis step is where folders go.
+        let adding = journey.input.folders == 0 || !journey.input.started
+        // M15 3A: one floating glass layer. The step fills the window edge to edge; the rail floats over its top and
+        // the primary bar (in `FloatingControls`, MainWindow.swift) over its bottom. Scrolling steps pass under both
+        // and under the toolbar; the Sorting Stage lays out between them (it reads the safe area) and its dark
+        // backdrop runs on under the bar. Not clipped: a clip would stop the content at the toolbar's edge.
+        ZStack {
+            station(shown, adding: adding)
+                .id("\(shown.rawValue)-\(adding)")
+                .motionTransition(.asymmetric(
+                    insertion: .offset(x: forward ? 56 : -56).combined(with: .opacity),
+                    removal: .offset(x: forward ? -56 : 56).combined(with: .opacity)))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(shown == .analysis && !adding ? StageBackground.base : Color.clear, ignoresSafeAreaEdges: .bottom)
+        .safeAreaPadding(.top, railHeight + Space.m + Space.m)
+        .safeAreaPadding(.bottom, JourneyLayout.contentClearance)
+        // The content softens into the bar zone as it scrolls under the glass (never on photos at rest).
+        .scrollEdgeEffectStyle(.soft, for: .bottom)
+        .overlay(alignment: .top) {
             JourneyRail(journey: journey, shown: shown, completing: completing)
+                .onGeometryChange(for: CGFloat.self) { proxy in proxy.size.height } action: { h in railHeight = h }
                 .padding(.top, Space.m)
-                .padding(.bottom, Space.m)
-            ZStack {
-                station(shown)
-                    .id(shown)
-                    .motionTransition(.asymmetric(
-                        insertion: .offset(x: forward ? 56 : -56).combined(with: .opacity),
-                        removal: .offset(x: forward ? -56 : 56).combined(with: .opacity)))
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
-            JourneyPrimaryBar(journey: journey, shown: shown)
         }
         .motionAnimation(.settle, value: shown)
+        .motionAnimation(.settle, value: adding)
         .onChange(of: shown) { _, new in lastShown = new }
         .onAppear { lastShown = shown }
         .onChange(of: Key(trip: library.shownTrip, station: journey.current)) { old, new in
@@ -50,7 +74,7 @@ struct AlbumJourneyView: View {
             let done = completedStations(from: old.station, to: new.station)
             guard let last = done.last else { return }
             library.station = nil                                   // the path follows the album forward
-            // Sorting went straight to the album: nothing was unsure. Say so instead of a silent skip.
+            // Analysis went straight to the album: nothing was unsure. Say so instead of a silent skip.
             if done.contains(.decisions) && old.station < .decisions { library.message = library.tr("journeyNoQuestions") }
             completing = last
             Task {
@@ -60,10 +84,9 @@ struct AlbumJourneyView: View {
         }
     }
 
-    @ViewBuilder func station(_ s: JourneyStation) -> some View {
+    @ViewBuilder func station(_ s: JourneyStation, adding: Bool) -> some View {
         switch s {
-        case .photos: PhotosStation()
-        case .analysis: SortingStage()
+        case .analysis: if adding { PhotosStation() } else { SortingStage() }
         case .decisions: QuestionsStation()
         case .album: AlbumStation()
         }
@@ -72,9 +95,10 @@ struct AlbumJourneyView: View {
 
 // MARK: rail
 
-/// The four stations as one slim rail. The current station and every one before it can be opened; the pill
-/// under the station on screen slides between them (matched geometry). A station that just completed shows its
-/// check with one bounce and a short ring (Reduce Motion: the check only).
+/// The three steps as one slim rail. The current step and every one before it can be opened; the pill under the
+/// step on screen slides between them (matched geometry). A step that just completed shows its check with one
+/// bounce and a short ring (Reduce Motion: the check only). The rail shows numbers, never a second progress ring
+/// (A3: the stage and the sidebar carry the progress).
 struct JourneyRail: View {
     @EnvironmentObject var library: LibraryModel
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -116,9 +140,6 @@ struct JourneyRail: View {
                             .font(TypeRole.caption.weight(.bold))
                             .foregroundStyle(isShown ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
                             .symbolBounce(on: completing == s)
-                    } else if s == .analysis && journey.input.analysing {
-                        AIRing(symbol: "sparkles", size: 22, spinning: true, progress: journey.ringProgress)
-                            .foregroundStyle(isShown ? AnyShapeStyle(.white) : AnyShapeStyle(.tint))
                     } else {
                         Text("\(s.number)").font(TypeRole.caption.weight(.semibold)).monospacedDigit()
                             .foregroundStyle(isShown ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
@@ -131,7 +152,7 @@ struct JourneyRail: View {
                 Text(s.title(library.lang))
                     .font(TypeRole.label.weight(isShown ? .semibold : .regular))
                     .foregroundStyle(!open ? AnyShapeStyle(.tertiary) : (isShown ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary)))
-                if s == .decisions, case .answer(let n) = journey.action, !isShown {
+                if s == .decisions, open, case .answer(let n) = journey.action, !isShown {
                     Text("\(n)").font(TypeRole.caption.weight(.bold)).monospacedDigit()
                         .padding(.horizontal, Space.s).padding(.vertical, Space.xxs)
                         .background(StatusColor.look.opacity(0.18), in: .capsule)
@@ -157,7 +178,7 @@ struct JourneyRail: View {
     }
 }
 
-/// The short ring of a station that just completed: grows and fades once (≤ 0.6 s).
+/// The short ring of a step that just completed: grows and fades once (≤ 0.6 s).
 private struct CompletionRing: View {
     @State private var on = false
     var body: some View {
@@ -172,48 +193,93 @@ private struct CompletionRing: View {
 
 // MARK: primary bar
 
-/// The one primary button of the album, with what it waits for. Its label morphs when the action changes
-/// ("Start" → "Continue" → "Answer 6 questions" → "Export 187 photos" → "Open Folder"). ⌘Return.
+/// The one primary button of the album, with what it is about. Its label morphs when the action changes
+/// ("Start" → "Answer 6 questions" → "Export 187 photos" → "Open Folder"). ⌘Return. While something runs and there
+/// is nothing to press, the button is hidden, not disabled (A5), and the bar never repeats the progress (A3).
+/// M15 3A: a floating glass capsule, centred and inset from the window's edges, in the window's one floating layer
+/// (`FloatingControls`): its glass merges with the undo toast's and the selection bar's. The buttons on it are solid
+/// (bordered), never glass on glass.
 struct JourneyPrimaryBar: View {
     @EnvironmentObject var library: LibraryModel
     let journey: AlbumJourney
     let shown: JourneyStation
+    @Binding var showFolders: Bool
+    /// The floating layer's glass namespace (`FloatingControls`).
+    let glass: Namespace.ID
 
     var body: some View {
         let title = journey.actionTitle(library.lang)
+        let status = journey.barStatus(library.lang)
+        let action = journey.action
+        let input = journey.input
         HStack(spacing: Space.l) {
             VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(journey.status(library.lang))
+                Text(status)
                     .font(TypeRole.cardTitle)
-                    .contentTransition(.numericText())
+                    .contentTransition(.opacity)                // prose: a cross-fade, no rolling letters (F14)
+                    .motionAnimation(.fade, value: status)
                 if let why = journey.waitReason(library.lang) ?? hint {
                     Text(why).font(TypeRole.supporting).foregroundStyle(.secondary).lineLimit(2)
                 }
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: Space.l)
-            if journey.input.analysing && shown != .analysis {
-                Button(library.tr("journeyWatch")) { library.open(station: .analysis) }.buttonStyle(.glass).controlSize(.large)
+            if shown == .analysis && input.folders > 0 && input.started {
+                // The folders stay reachable after the analysis started (add one more, take one out).
+                Button { showFolders = true } label: { Label(library.tr("journeyFolders"), systemImage: "folder") }
+                    .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
+                    .help(library.tr("journeyFoldersHelp"))
             }
-            Button { library.performPrimary() } label: {
-                Label {
-                    Text(title).contentTransition(.interpolate)
-                } icon: {
-                    Image(systemName: journey.actionSymbol).contentTransition(.symbolEffect(.replace))
+            if action == .openFolder { moreMenu }
+            if !action.isWaiting {
+                Button { library.performPrimary() } label: {
+                    Label {
+                        Text(title).contentTransition(.interpolate)
+                    } icon: {
+                        Image(systemName: journey.actionSymbol).contentTransition(.symbolEffect(.replace))
+                    }
+                    .padding(.horizontal, Space.s)
                 }
-                .padding(.horizontal, Space.m)
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.extraLarge)
+                .disabled(!action.isEnabled)
+                .keyboardShortcut(.return, modifiers: .command)
+                .help(title + "  (⌘↩)")
+                .accessibilityHint(journey.waitReason(library.lang) ?? "")
+                .motionAnimation(.quick, value: title)
+                .motionTransition(.opacity)
             }
-            .buttonStyle(.glassProminent)
-            .controlSize(.extraLarge)
-            .disabled(!journey.action.isEnabled)
-            .keyboardShortcut(.return, modifiers: .command)
-            .help(title + "  (⌘↩)")
-            .accessibilityHint(journey.waitReason(library.lang) ?? "")
-            .motionAnimation(.quick, value: title)
         }
-        .padding(.horizontal, Space.huge).padding(.vertical, Space.l)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        // Concentric: the trailing inset equals the vertical one, so the button's capsule sits inside the bar's.
+        .padding(.leading, Space.xxxl).padding(.trailing, Space.l).padding(.vertical, Space.m)
+        .frame(minHeight: JourneyLayout.barHeight)
+        .frame(maxWidth: JourneyLayout.barMaxWidth)
+        .glassEffect(.regular, in: .capsule)
+        .glassEffectID("primaryBar", in: glass)
+        .motionAnimation(.fade, value: action.isWaiting)
+    }
+
+    /// E2: after the export, Export Again… and Clear Working Data… sit in a "…" menu next to Open Folder.
+    var moreMenu: some View {
+        Menu {
+            Button(library.tr("albumExportAgain")) { library.requestExport() }
+            if library.exportChoice.kind == .googlePhotos, let url = URL(string: "https://photos.google.com/") {
+                Button(library.tr("openGooglePhotos")) { NSWorkspace.shared.open(url) }
+            }
+            Divider()
+            Button(library.tr("clearWorkingData"), role: .destructive) { library.removeAlbumRequest = library.tripId }
+        } label: {
+            Label(library.tr("journeyMore"), systemImage: "ellipsis").labelStyle(.iconOnly)
+        }
+        .menuStyle(.button)
+        .menuIndicator(.hidden)
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.capsule)
+        .controlSize(.extraLarge)
+        .fixedSize()
+        .help(library.tr("journeyMore"))
+        .accessibilityLabel(library.tr("journeyMore"))
     }
 
     /// A line under the status that says what the button will do, where it helps.
@@ -222,23 +288,22 @@ struct JourneyPrimaryBar: View {
         case .start: library.tr("journeyStartHint")
         case .resume: library.tr("journeyResumeHint")
         case .answer: library.tr("journeyAnswerHint")
-        case .openFolder: library.tr("journeyDoneHint")
         default: nil
         }
     }
 }
 
-// MARK: station 1: photos
+// MARK: step 1, before the analysis: the folders
 
 /// Whose photos are in the album: one chip per folder (person and camera), drop or add more, remove one with ×.
-/// Camera clocks are aligned by themselves; they only come up here when the app is not sure.
+/// It is the Analysis step until the analysis has started (F3), and the Folders sheet afterwards. The promise that
+/// the originals are only read is said here once, while the album has no folder yet.
 struct PhotosStation: View {
     @EnvironmentObject var library: LibraryModel
     @State private var targeted = false
     @State private var removing: SourceInfo?
 
     var body: some View {
-        let journey = library.journey
         ScrollView {
             VStack(alignment: .leading, spacing: Space.xxxl) {
                 StationHeader(title: library.tr("photosStationTitle"), lead: library.tr("photosStationLead"))
@@ -251,9 +316,10 @@ struct PhotosStation: View {
                     }
                 }
                 dropZone(big: library.sources.isEmpty)
-                if journey.input.started { clocksLine(journey) }
-                Label(library.tr("readOnlyNote"), systemImage: "lock.shield")
-                    .font(TypeRole.supporting).foregroundStyle(.secondary)
+                if library.sources.isEmpty {
+                    Label(library.tr("readOnlyNote"), systemImage: "lock.shield")
+                        .font(TypeRole.supporting).foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, Space.huge).padding(.vertical, Space.xxxl)
             .frame(maxWidth: 980).frame(maxWidth: .infinity)
@@ -295,25 +361,26 @@ struct PhotosStation: View {
         .accessibilityLabel(library.tr("dropFolders"))
         .accessibilityHint(library.tr("photosStationDropHint"))
     }
+}
 
-    @ViewBuilder func clocksLine(_ journey: AlbumJourney) -> some View {
-        let unsure = journey.input.unsureClocks
-        HStack(spacing: Space.m) {
-            if unsure > 0 && !journey.input.decisionsDone {
-                Image(systemName: "clock.badge.questionmark").foregroundStyle(StatusColor.warning)
-                Text(String(format: library.tr("photosStationClocksUnsure"), unsure)).font(TypeRole.body)
+/// The album's folders once the analysis has started (Folders in the primary bar): add one more or take one out.
+struct FoldersSheet: View {
+    @EnvironmentObject var library: LibraryModel
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            PhotosStation()
+            Divider()
+            HStack {
                 Spacer()
-                Button(library.tr("photosStationClocksCheck")) { library.destination = .people }.buttonStyle(.glass)
-            } else {
-                Image(systemName: "clock.badge.checkmark").foregroundStyle(StatusColor.kept)
-                Text(library.tr(journey.analysisSettled ? "photosStationClocksOK" : "photosStationClocksLater"))
-                    .font(TypeRole.body).foregroundStyle(.secondary)
-                Spacer()
-                Button(library.tr("photosStationPeople")) { library.destination = .people }.buttonStyle(.link)
+                Button(library.tr("done")) { dismiss() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
             }
+            .padding(Space.xl)
         }
-        .padding(Space.xl)
-        .card(radius: Radius.large)
+        .frame(minWidth: 720, idealWidth: 860, minHeight: 460, idealHeight: 620)
     }
 }
 
@@ -354,7 +421,10 @@ struct FolderChip: View {
             Divider()
             Button(library.tr("removeFolderMenu"), role: .destructive, action: remove).disabled(!removable)
         }
-        .accessibilityElement(children: .combine)
+        // A17: .contain keeps the × reachable as its own button (.combine merged it into the chip's label); the
+        // remove action is also a named VoiceOver action on the chip.
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: Text(library.tr("removeFolderMenu"))) { if removable { remove() } }
     }
 
     var details: String {
@@ -377,7 +447,7 @@ struct StationHeader: View {
     }
 }
 
-// MARK: station 3: questions
+// MARK: step 2: questions
 
 /// The open questions as one card stack: how many, about how long, what kind. "Answer N questions" (the primary
 /// button) runs a quick review of exactly those photos; "Accept the Rest" keeps the app's choices.
@@ -394,9 +464,15 @@ struct QuestionsStation: View {
                         .frame(width: 300, height: 220)
                         .padding(.top, Space.xl)
                     VStack(spacing: Space.s) {
-                        Text(Strings.count(journey.questions, .question, library.lang))
-                            .scaledFont(34, weight: .bold, design: .rounded, relativeTo: .largeTitle)
-                            .contentTransition(.numericText(value: Double(journey.questions)))
+                        // Only the number rolls (F14); the word follows the number's grammar.
+                        let n = journey.questions
+                        HStack(alignment: .firstTextBaseline, spacing: Space.s) {
+                            Text("\(n)").monospacedDigit()
+                                .contentTransition(.numericText(value: Double(n)))
+                            Text(countWords(Strings.count(n, .question, library.lang), n))
+                        }
+                        .scaledFont(34, weight: .bold, design: .rounded, relativeTo: .largeTitle)
+                        .accessibilityElement(children: .combine)
                         Text(Strings.duration(questionsEstimate(moments: input.openMoments, look: input.haveALook,
                                                                 clocks: input.unsureClocks), library.lang))
                             .font(.title3).foregroundStyle(.secondary)
@@ -413,12 +489,12 @@ struct QuestionsStation: View {
                         }
                         if input.unsureClocks > 0 {
                             questionRow("clock.badge.questionmark", String(format: library.tr("questionsClocks"), input.unsureClocks),
-                                action: library.tr("photosStationClocksCheck")) { library.destination = .people }
+                                action: library.tr("photosStationClocksCheck")) { library.clocksSheet = true }
                         }
                     }
                     .frame(maxWidth: 560)
                     Button(library.tr("acceptRest")) { library.acceptQuestions() }
-                        .buttonStyle(.glass).controlSize(.large)
+                        .buttonStyle(.bordered).controlSize(.large)
                         .help(library.tr("questionsAcceptHelp"))
                     SettingsStrip().frame(maxWidth: 560)
                 } else {
@@ -439,7 +515,7 @@ struct QuestionsStation: View {
             Text(library.tr("questionsDoneText")).font(TypeRole.body).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).frame(maxWidth: 480)
             HStack(spacing: Space.l) {
-                Button(library.tr("questionsReviewAgain")) { library.startReview() }.buttonStyle(.glass)
+                Button(library.tr("questionsReviewAgain")) { library.startReview() }.buttonStyle(.bordered)
                 Button(library.tr("questionsOpenMoments")) { library.destination = .moments }.buttonStyle(.link)
             }
         }
@@ -486,42 +562,23 @@ struct CardStack: View {
     }
 }
 
-// MARK: station 4: album
+// MARK: step 3: album
 
-/// The album as it will be exported: the cover with its numbers, the export inline, the days. Once exported:
-/// Done, with Open Folder as the primary button and Clear Working Data as the way to finish.
+/// The album as it will be exported (S1): a compact cover with its numbers, then the export choice (the decision,
+/// above the fold), then the days. After the export the primary button is Open Folder; Export Again… and Clear
+/// Working Data… are in its "…" menu (E2).
 struct AlbumStation: View {
     @EnvironmentObject var library: LibraryModel
 
     var body: some View {
-        let journey = library.journey
         ScrollView {
             VStack(alignment: .leading, spacing: Space.huge) {
                 AlbumHero()
-                if journey.isDone { done }
                 StepExport()
                 DayStory()
             }
             .padding(.horizontal, Space.huge).padding(.vertical, Space.xxxl)
             .frame(maxWidth: 1180).frame(maxWidth: .infinity)
         }
-    }
-
-    var done: some View {
-        HStack(spacing: Space.l) {
-            Image(systemName: "checkmark.seal.fill").font(.title).foregroundStyle(StatusColor.kept.gradient)
-                .symbolBounce(on: library.exported)
-            VStack(alignment: .leading, spacing: Space.xxs) {
-                Text(library.tr("albumDoneTitle")).font(TypeRole.sectionTitle)
-                Text(library.tr("albumDoneText")).font(TypeRole.supporting).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer()
-            Button(library.tr("albumExportAgain")) { library.requestExport() }.buttonStyle(.glass)
-            Button(library.tr("clearWorkingData")) { library.removeAlbumRequest = library.tripId }.buttonStyle(.glass)
-                .help(library.tr("clearWorkingDataHelp"))
-        }
-        .padding(Space.xl)
-        .card()
     }
 }

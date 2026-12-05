@@ -546,3 +546,66 @@ Fix: `SurveyTests.swift` had a single-line raw string `#"…"#` split over two l
 Results: `scripts/test-mac.sh` 155 Swift tests (145 + 10) pass, incl. `SurveyTests` (14) and `M14cStageTests` (11); `scripts/build-mac-app.sh` OK; `uv run pytest` 177 passed; token check OK (108/26/5/0); no new compiler warnings compared with #22.
 PR #23 "M14c: Survey (multi-frame decisions) + analysis stage fixes", base `claude/m14-album-journey`. Not merged (owner merges; #22 first).
 Open: nothing was looked at in the running app; visual checklists (Survey and Analysis station) in #23.
+
+### 2026-12-04, Claude (project thread): M15a Apple-level polish, package 1
+Branch `claude/apple-polish` on top of `claude/m14c-survey` (PR #23). Plan, audits and visual checklist in
+`notes/m15-apple-polish.md` and `notes/m15-audit/`. Summary: decorative motion removed (AIGlow, stage blob drift,
+decision flash, ring pulse), grid tiles de-observed with a static pending scrim, motion tokens in spring(duration:bounce:)
+/ smooth / snappy, scoped animations, pinch + double-click zoom in Quick Review, P0 fix for questions marked answered
+after switching the review filter, Inspector status row with Put Back, VoiceOver actions and labels, analysis
+announcements, Survey Tab trap fixed (N = next face), undo toast pauses, about 150 strings rewritten to one glossary
+(EN + SL, gender-neutral SL, no engine jargon, plurals), glass out of content cards.
+Token check OK (padding 108→102, cornerRadius 26→22, fontSystemSize 5→4, animationCurve 0).
+Swift NOT compiled, Swift tests NOT run (Linux; toolchain download blocked). Python untouched.
+Compile-risk spots and the visual checklist: `notes/m15-apple-polish.md`.
+Open: packages 2 to 4 (owner picks order); `questionReview` should be @Published.
+
+### 2026-12-04, Claude (project thread): M15b journey part (package 2A)
+Same branch `claude/apple-polish`, not committed. Three steps (Analysis, Questions, Album): the folders are the
+adding state of Analysis and the analysis starts by itself 2 s after the last folder; ⌘N asks for folders first (sheet)
+and makes nothing on Cancel; no disabled primary while analysing (questions of settled days can be answered during the
+analysis, otherwise the button is hidden); clock questions in a sheet over the path (no dead end); `questionReview`
+published; export choice, plan, progress and result per album in `LibraryModel`; Album step = compact cover → export
+choice → days, no thumbnail preview, one celebration, Open Folder with a "…" menu; at most two progress readouts while
+analysing; the read-only promise said once. Package 2B's strings added, its 32 unused keys removed.
+Swift NOT compiled, tests NOT run (Linux). AlbumJourneyTests and LibraryModelTests updated and extended. Python untouched.
+App.swift needs no change. Compile-risk spots and visual checklist: `notes/m15-apple-polish.md` (Package 2 = M15b).
+Open: `LibraryModel` split; `notes/m14a-journey.md` still describes four stations (historic note); answers given during
+an analysis are kept in UserDefaults per album until the album's questions are answered.
+### 2026-12-04, Claude: analysis speed + the folder with 0 photos (`claude/speed-empty-folder`)
+Base `claude/m14c-survey` (PR #23); independent of `claude/apple-polish` (only Strings.swift is shared: new keys sit
+in a block neither M15 patch touches). Details and numbers: `notes/m15-speed-and-folders.md`.
+- 0 photos: not reproduced (no access to the Mac's album), three causes in the importer fixed. A folder macOS
+  privacy blocks looked empty (`os.walk` swallows the error; the ad-hoc signed app loses its permission on every
+  rebuild), iCloud-only placeholders were skipped silently, and a folder was saved only at its end, so an error
+  late in it left 0 photos and stopped the next folders. Now: `walk_source(..., report)`, chunked saving (200),
+  one failing folder does not stop the others, migration 14 `sources.read_json`, chip/New Album say why
+  (no_access, icloud_only, unsupported, failed). Swift: `SourceReadState` count/types/detail, `sourceReasonText`,
+  6 strings, `M15FolderReadTests.swift` (1 test).
+- Speed: one decode per photo (`app/quality/pixels.py`: signature, focus/ranking, subject sharpness, ORB), helper
+  before the pixel pass, one worker pool per analysis, clock ORB prefetched in the pool, subject sharpness from
+  integral images (same values), helper calls up to 40 photos. Linux, share 100, stand-in helper: 600 files
+  138 → 103 s, 3,000 files 658 → 519 s (day 1 67 → 53 s); one core per real photo: Sony JPEG 865 → 351 ms, iPhone
+  HEIC 2,268 → 571 ms. Peak engine memory 1.67 → 1.88 GB.
+Tests: `uv run pytest` 191 passed (177 + 9 `test_m15_folder_read.py` + 5 `test_m15_speed.py`), with ExifTool.
+NOT done: Swift not compiled; Mac bench at 30 % not run; Apple Vision not measured; the running app not looked at.
+Open: Mac bench (see the note); whether 30 % stays the default share; 2048 px input for Apple Vision in the helper.
+
+### 2026-12-05, Claude (Mac): M15 compiled on the Mac, PR #24
+Imported `claude/apple-polish` (M15a + M15b + speed/empty-folder, tip e57724d) from the project bundle, pushed, PR #24, base `claude/m14c-survey`. No compile fix needed.
+Results: `scripts/test-mac.sh` all Swift tests pass (156 + 12), `scripts/build-mac-app.sh` OK, `uv run pytest` 191 passed, token check OK.
+Open: owner merges #22, #23, #24 in order; visual check of the Toskana 2026 chip and the 3-step flow in the running app; Mac bench at 30 %.
+
+### 2026-12-05, Claude (project thread): M15c Compare redesign (`claude/compare-redesign`, on top of PR #24)
+Owner found the Compare screen poor in the running app (face-crop auto zoom, identical chips, "Other reason",
+empty space, "?" faces). Presentation only: Large Photo layout (suggested frame large + strip) as default, Side by Side
+kept, no auto zoom, chips only where frames differ, plain-language reason, quiet close-call capsule.
+New `CuratorCore/ComparePresentation.swift` (+2 tests in SurveyTests), 10 strings. Token check OK.
+Swift NOT compiled (Linux). Details, risk spots and checklist: `notes/m15-apple-polish.md` (M15c).
+
+### 2026-12-05, Claude (project thread): M15d premium glass + signature motion + export metadata (`claude/glass-motion`, on M15c)
+Swift: floating glass control layer, edge-to-edge content, display typography, tile → Quick Review zoom, decision
+exits, analysis-complete and export-success moments, empty/loading states, Compare pair view. Python: borrowed location,
+video dates and keywords in exported copies only (`location_fill.py`, `metadata_writer.py`, `export_plan.py`, API flags).
+`uv run pytest` 214 passed (with ExifTool). Token check OK (padding 52). Swift NOT compiled.
+Details, risks, checklist: `notes/m15-apple-polish.md` (M15d), `notes/m15-export-metadata.md`.

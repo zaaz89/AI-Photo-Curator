@@ -42,23 +42,80 @@ def kind_of(ext: str) -> Optional[str]:
     return None
 
 
-def walk_source(root: str):
+SF_DATALESS = 0x40000000     # macOS: an iCloud file whose bytes are not on this Mac (opening it downloads it)
+
+
+def new_read_report() -> dict:
+    """What walk_source saw besides the media files it yields: why a folder can end up with no photos."""
+    return {'unreadable': [], 'icloud_only': 0, 'dataless': 0, 'unsupported': {}, 'links_skipped': 0}
+
+
+def walk_source(root: str, report: Optional[dict] = None):
     """Yield (abs_path, rel_path) of media files. Skips hidden files/folders,
-    AppleDouble '._' files and symlinks that point outside the source."""
+    AppleDouble '._' files and symlinks that point outside the source.
+
+    `report` (optional, from `new_read_report`) is filled with what was skipped and why. os.walk drops a folder it
+    cannot list without a word (macOS privacy: Desktop, Documents, Downloads, external and network volumes need
+    the app's permission, and an ad-hoc signed app loses it on every rebuild), so a folder that cannot be read
+    used to look exactly like an empty one."""
     root_real = os.path.realpath(root)
-    for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):
-        dirnames[:] = sorted(d for d in dirnames if not d.startswith('.'))
+
+    def unreadable(err: OSError):
+        if report is not None:
+            report['unreadable'].append({'path': os.path.relpath(err.filename or root_real, root_real),
+                                         'errno': err.errno, 'error': err.strerror or str(err)})
+    for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False, onerror=unreadable):
+        keep = []
+        for d in sorted(dirnames):
+            if d.startswith('.'):
+                continue
+            if report is not None and os.path.islink(os.path.join(dirpath, d)):
+                report['links_skipped'] += 1     # os.walk does not follow folder links; say so
+            keep.append(d)
+        dirnames[:] = keep
         for name in sorted(filenames):
             if name.startswith('.'):
+                # iCloud Drive (older macOS) keeps a file that is only in the cloud as ".Name.jpg.icloud".
+                if report is not None and name.endswith('.icloud') and kind_of(os.path.splitext(name[1:-7])[1]):
+                    report['icloud_only'] += 1
                 continue
-            if kind_of(os.path.splitext(name)[1]) is None:
+            ext = os.path.splitext(name)[1]
+            if kind_of(ext) is None:
+                if report is not None and ext:
+                    report['unsupported'][ext.lower()] = report['unsupported'].get(ext.lower(), 0) + 1
                 continue
             full = os.path.join(dirpath, name)
             if os.path.islink(full):
                 target = os.path.realpath(full)
                 if not (target.startswith(root_real + os.sep) and os.path.isfile(target)):
+                    if report is not None:
+                        report['links_skipped'] += 1
                     continue
+            if report is not None:
+                try:
+                    if getattr(os.stat(full), 'st_flags', 0) & SF_DATALESS:
+                        report['dataless'] += 1
+                except OSError:
+                    pass
             yield full, os.path.relpath(full, root_real)
+
+
+def read_problem(report: Optional[dict], files: int) -> Optional[dict]:
+    """Why a folder gave no photos, as a reason code the app translates (None when it gave some or no report).
+    no_access: macOS did not let the app list the folder. icloud_only: only iCloud placeholders.
+    unsupported: files, but none of a photo or video type. empty: nothing at all."""
+    if files or report is None:
+        return None
+    if any(u['path'] == '.' for u in report.get('unreadable', [])):
+        return {'reason': 'no_access'}
+    if report.get('icloud_only'):
+        return {'reason': 'icloud_only', 'count': report['icloud_only']}
+    if report.get('unreadable'):
+        return {'reason': 'no_access'}
+    if report.get('unsupported'):
+        top = sorted(report['unsupported'].items(), key=lambda kv: -kv[1])[:3]
+        return {'reason': 'unsupported', 'types': [k for k, _ in top]}
+    return {'reason': 'empty'}
 
 
 def sha256_file(path: str) -> str:
@@ -70,19 +127,29 @@ def sha256_file(path: str) -> str:
 
 
 def index_source(conn: sqlite3.Connection, source_id: int,
-                 progress: Optional[Progress] = None, cancelled: Callable[[], bool] = lambda: False) -> dict:
+                 progress: Optional[Progress] = None, cancelled: Callable[[], bool] = lambda: False,
+                 chunk: int = 200) -> dict:
+    """Reads one folder. Photos are hashed, read and saved `chunk` at a time, so a long folder shows its photos
+    as it goes and a failure late in a folder keeps what was read before it (before: one transaction per folder,
+    and a folder whose reading failed stayed at 0 photos). What was skipped and why goes to `sources.read_json`."""
     src = conn.execute('SELECT * FROM sources WHERE id = ?', (source_id,)).fetchone()
     root = src['path']
     if not os.path.isdir(root):
         raise FileNotFoundError(f'source folder not found: {root}')
     known = {r['rel_path']: r for r in conn.execute(
         'SELECT id, rel_path, size, mtime, status FROM assets WHERE source_id = ?', (source_id,))}
-    files = list(walk_source(root))
+    report = new_read_report()
+    files = list(walk_source(root, report))
     seen, todo = set(), []
     stats = {'files': len(files), 'new': 0, 'changed': 0, 'unchanged': 0, 'missing': 0, 'errors': 0}
     for full, rel in files:
         seen.add(rel)
-        st = os.stat(full)
+        try:
+            st = os.stat(full)
+        except OSError as e:                       # gone or not readable between listing and now
+            report['unreadable'].append({'path': rel, 'errno': e.errno, 'error': e.strerror or str(e)})
+            stats['errors'] += 1
+            continue
         old = known.get(rel)
         if old and old['size'] == st.st_size and abs(old['mtime'] - st.st_mtime) < 1e-6 \
                 and old['status'] == 'present':
@@ -90,59 +157,82 @@ def index_source(conn: sqlite3.Connection, source_id: int,
             continue
         todo.append((full, rel, st, old))
 
-    # Hash first (cancellable), then read metadata in ExifTool batches.
-    hashed = []
-    for i, (full, rel, st, old) in enumerate(todo):
+    ts = now_iso()
+    reader = ''
+    done = 0
+    for start in range(0, len(todo), max(1, chunk)):
         if cancelled():
             break
-        if progress:
-            progress(f'Hashing {rel}', i, len(todo))
+        # Hash (cancellable), then read the chunk's metadata in one ExifTool call, then save it.
+        hashed = []
+        for full, rel, st, old in todo[start:start + chunk]:
+            if cancelled():
+                break
+            if progress:
+                progress(f'Hashing {rel}', done, len(todo))
+            done += 1
+            try:
+                hashed.append((full, rel, st, old, sha256_file(full), None))
+            except OSError as e:
+                hashed.append((full, rel, st, old, '', str(e)))
+                stats['errors'] += 1
+        if not hashed:
+            break
         try:
-            hashed.append((full, rel, st, old, sha256_file(full), None))
-        except OSError as e:
-            hashed.append((full, rel, st, old, '', str(e)))
-            stats['errors'] += 1
-    if progress and hashed:
-        progress('Reading metadata', len(hashed), len(todo))
-    meta, reader = read_metadata([h[0] for h in hashed]) if hashed else ({}, '')
+            meta, reader = read_metadata([h[0] for h in hashed])
+        except Exception as e:                     # ExifTool hung or crashed: keep the photos, without tags
+            meta, reader = {}, reader or 'none'
+            report.setdefault('metadata_errors', []).append(str(e)[:200])
+        with conn:
+            _save_chunk(conn, source_id, hashed, meta, reader, ts, stats)
+    if progress and todo:
+        progress('Reading metadata', done, len(todo))
 
-    ts = now_iso()
     with conn:
-        for full, rel, st, old, digest, err in hashed:
-            tags = meta.get(full, {})
-            ext = os.path.splitext(rel)[1].lower()
-            row = dict(
-                source_id=source_id, rel_path=rel, filename=os.path.basename(rel), ext=ext,
-                kind=kind_of(ext), size=st.st_size, mtime=st.st_mtime, sha256=digest,
-                make=first(tags, 'EXIF:Make', 'QuickTime:Make', 'Make'),
-                model=first(tags, 'EXIF:Model', 'QuickTime:Model', 'Model'),
-                lens=first(tags, 'EXIF:LensModel', 'LensModel'),
-                width=_int(first(tags, 'File:ImageWidth', 'EXIF:ExifImageWidth', 'QuickTime:ImageWidth', 'ImageWidth')),
-                height=_int(first(tags, 'File:ImageHeight', 'EXIF:ExifImageHeight', 'QuickTime:ImageHeight', 'ImageHeight')),
-                gps_lat=_float(first(tags, 'Composite:GPSLatitude', 'EXIF:GPSLatitude', 'GPSLatitude')),
-                gps_lon=_float(first(tags, 'Composite:GPSLongitude', 'EXIF:GPSLongitude', 'GPSLongitude')),
-                indexed_at=ts, error=err, status='present')
-            if old:
-                stats['changed'] += 1
-                conn.execute(f"UPDATE assets SET {', '.join(f'{k} = :{k}' for k in row)} WHERE id = :id",
-                             {**row, 'id': old['id']})
-                asset_id = old['id']
-                conn.execute('DELETE FROM screenshot_checks WHERE asset_id = ?', (asset_id,))   # file changed: check again
-            else:
-                stats['new'] += 1
-                cur = conn.execute(f"INSERT INTO assets ({', '.join(row)}) VALUES ({', '.join(':' + k for k in row)})", row)
-                asset_id = cur.lastrowid
-            conn.execute('INSERT INTO metadata_raw (asset_id, reader, tags_json) VALUES (?, ?, ?) '
-                         'ON CONFLICT(asset_id) DO UPDATE SET reader = excluded.reader, tags_json = excluded.tags_json',
-                         (asset_id, reader, json.dumps(tags, ensure_ascii=False, default=str)))
         if not cancelled():
             gone = [r['id'] for rel, r in known.items() if rel not in seen and r['status'] == 'present']
             stats['missing'] = len(gone)
             conn.executemany("UPDATE assets SET status = 'missing' WHERE id = ?", [(g,) for g in gone])
             conn.execute('UPDATE sources SET last_indexed_at = ? WHERE id = ?', (ts, source_id))
+        problem = read_problem(report, len(files))
+        report['unreadable'] = report['unreadable'][:20]
+        conn.execute('UPDATE sources SET read_json = ? WHERE id = ?',
+                     (json.dumps({**report, 'files': len(files), 'problem': problem}, ensure_ascii=False), source_id))
     stats['cancelled'] = cancelled()
     stats['reader'] = reader
+    if problem:
+        stats['problem'] = problem
     return stats
+
+
+def _save_chunk(conn, source_id, hashed, meta, reader, ts, stats) -> None:
+    for full, rel, st, old, digest, err in hashed:
+        tags = meta.get(full, {})
+        ext = os.path.splitext(rel)[1].lower()
+        row = dict(
+            source_id=source_id, rel_path=rel, filename=os.path.basename(rel), ext=ext,
+            kind=kind_of(ext), size=st.st_size, mtime=st.st_mtime, sha256=digest,
+            make=first(tags, 'EXIF:Make', 'QuickTime:Make', 'Make'),
+            model=first(tags, 'EXIF:Model', 'QuickTime:Model', 'Model'),
+            lens=first(tags, 'EXIF:LensModel', 'LensModel'),
+            width=_int(first(tags, 'File:ImageWidth', 'EXIF:ExifImageWidth', 'QuickTime:ImageWidth', 'ImageWidth')),
+            height=_int(first(tags, 'File:ImageHeight', 'EXIF:ExifImageHeight', 'QuickTime:ImageHeight', 'ImageHeight')),
+            gps_lat=_float(first(tags, 'Composite:GPSLatitude', 'EXIF:GPSLatitude', 'GPSLatitude')),
+            gps_lon=_float(first(tags, 'Composite:GPSLongitude', 'EXIF:GPSLongitude', 'GPSLongitude')),
+            indexed_at=ts, error=err, status='present')
+        if old:
+            stats['changed'] += 1
+            conn.execute(f"UPDATE assets SET {', '.join(f'{k} = :{k}' for k in row)} WHERE id = :id",
+                         {**row, 'id': old['id']})
+            asset_id = old['id']
+            conn.execute('DELETE FROM screenshot_checks WHERE asset_id = ?', (asset_id,))   # file changed: check again
+        else:
+            stats['new'] += 1
+            cur = conn.execute(f"INSERT INTO assets ({', '.join(row)}) VALUES ({', '.join(':' + k for k in row)})", row)
+            asset_id = cur.lastrowid
+        conn.execute('INSERT INTO metadata_raw (asset_id, reader, tags_json) VALUES (?, ?, ?) '
+                     'ON CONFLICT(asset_id) DO UPDATE SET reader = excluded.reader, tags_json = excluded.tags_json',
+                     (asset_id, reader, json.dumps(tags, ensure_ascii=False, default=str)))
 
 
 def resolve_all(conn: sqlite3.Connection) -> dict:
@@ -280,7 +370,13 @@ def index_collection(conn: sqlite3.Connection, progress: Optional[Progress] = No
         if on_source:
             on_source(k, len(sources), s['id'])
         step = (lambda msg, i, n, o=s['owner']: progress(f'[{o}] {msg}', i, n)) if progress else None
-        out['sources'][s['owner'] + ' · ' + s['path']] = index_source(conn, s['id'], step, cancelled)
+        try:
+            out['sources'][s['owner'] + ' · ' + s['path']] = index_source(conn, s['id'], step, cancelled)
+        except Exception as e:             # one folder that cannot be read does not stop the others
+            out['sources'][s['owner'] + ' · ' + s['path']] = {'error': str(e)[:300]}
+            with conn:
+                conn.execute('UPDATE sources SET read_json = ? WHERE id = ?',
+                             (json.dumps({'problem': {'reason': 'failed', 'detail': str(e)[:300]}}), s['id']))
     if progress:
         progress('Resolving capture times', 0, 0)
     out['confidence'] = resolve_all(conn)
