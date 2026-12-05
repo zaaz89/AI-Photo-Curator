@@ -19,7 +19,7 @@ import SwiftUI
 enum PhotoZoom {
     /// The flight itself (the `arrive` / `settle` curve is logically done by then); the fade-out of the flying copy
     /// follows (`fade`, 0.2 s), so the whole moment stays within 0.6 s.
-    static let flightSeconds = 0.4
+    static let flightSeconds = 0.5      // M15e: the length of `settle`, so the copy lands before the hand-off
 
     /// Where a photo of this aspect ratio sits when it is fitted into `frame`, centred (as `ZoomablePhoto` draws it).
     static func fitted(ratio: Double, in frame: CGRect) -> CGRect {
@@ -123,7 +123,8 @@ private struct ZoomFlightView: View {
             .position(x: r.midX - origin.x, y: r.midY - origin.y)
             .onAppear {
                 // Open: the `arrive` spring (a little life as it lands). Close: `settle`, no bounce into the tile.
-                withMotion(flight.kind == .open ? .arrive : .settle, reduceMotion: reduceMotion) { landed = true }
+                // M15e: no overshoot on landing (a bounce right before the hand-off read as a jump).
+                withMotion(.settle, reduceMotion: reduceMotion) { landed = true }
             }
     }
 }

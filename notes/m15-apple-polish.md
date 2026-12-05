@@ -242,3 +242,18 @@ tile, the `.global` frame is offset by the sidebar (known risk).
 9. Reduce Motion: all of the above cross-fade only. Reduce Transparency: bars stay legible.
 10. Export for Google Photos with test-10 + a phone photo: copies of camera photos carry GPS; import a few into
     Apple Photos and Google Photos and check map, date, keywords (see notes/m15-export-metadata.md).
+
+## M15e: photo-to-photo navigation like Photos (2026-12-05, owner: "the jumps between photos are weird")
+Causes found in code: (1) every new photo first drew an empty grey box (Thumbnail filled its image only after the
+first render), then faded in, then swapped again to the sharp version with a second fade; (2) Quick Review scaled the
+next photo in from 0.98 while a "ghost" of the last one flew away over it; (3) Compare switched between one large
+frame and a pair whenever focus left the suggestion (layout jump on every ← / →), and slid whole moments in by 80 pt
+with a departing copy on top; (4) the tile zoom landed with a bounce and was handed over before it finished.
+Fix: Thumbnail draws what is cached in its first frame and swaps sharper versions in place without a fade; next/previous
+photos (Quick Review) and all frames of this and the next moment (Compare) are decoded ahead; photos and moments are
+replaced in place (`.transition(.identity)`, no springs on the stage); ghosts, pair view and departing row removed; tile
+zoom lands with `settle` and hands over at 0.5 s. Decision feedback stays in the counters and the strip ring.
+### Checklist
+1. Quick Review: hold → or press K / X quickly: each photo appears sharp in the same place, no grey flash, no scale.
+2. Compare: ← / → swap the large frame in place; the layout never changes; Next shows the next moment at once.
+3. Double-click a tile: the zoom lands without overshoot and the real photo takes over without a visible jump.

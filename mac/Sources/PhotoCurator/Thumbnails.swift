@@ -79,11 +79,20 @@ struct Thumbnail: View {
     @State private var failure: ThumbnailCache.Failure?
     @EnvironmentObject private var library: LibraryModel
 
+    /// M15e: whatever is already in memory is drawn in the very first frame, so moving to the next photo never
+    /// flashes an empty grey box before the image (the old `.task` only filled it after the first render).
+    init(url: URL, side: CGFloat = 260, fill: Bool = true) {
+        self.url = url
+        self.side = side
+        self.fill = fill
+        _image = State(initialValue: ThumbnailCache.shared.cached(for: url, side: side))
+    }
+
     var body: some View {
         Rectangle().fill(.fill.quaternary)
             .overlay {
                 if let image {
-                    Image(nsImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit).transition(.opacity)
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: fill ? .fill : .fit)
                 } else if let failure {
                     // Labelled missing state with a short reason; the label drops out when the cell is too small.
                     let label = library.tr(failure == .unreadable ? "thumbUnreadable" : "thumbNoPreview")
@@ -110,12 +119,15 @@ struct Thumbnail: View {
                 if image == nil, let low = ThumbnailCache.shared.cached(for: url, side: side) { image = low }
                 let result = await ThumbnailCache.shared.result(for: url, side: side)
                 if Task.isCancelled { return }                  // scrolled away: not "missing"
-                withMotion(.fade) {
+                // Sharper version of the same picture: swapped in place, no fade (a fade reads as a flicker).
+                // Only a photo that had nothing to show fades in.
+                let apply = {
                     switch result {
-                    case .success(let img): image = img; failure = nil
+                    case .success(let img): if img !== image { image = img }; failure = nil
                     case .failure(let f): if image == nil { failure = f }      // keep a low-resolution stand-in
                     }
                 }
+                if image == nil { withMotion(.fade, apply) } else { apply() }
             }
     }
 }

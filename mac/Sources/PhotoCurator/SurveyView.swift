@@ -186,9 +186,7 @@ struct SurveyView: View {
             ZStack(alignment: .top) {
                 row(m, photos: photos, faces: f, layout: layout)
                     .id(m.id)
-                    .motionTransition(.asymmetric(
-                        insertion: .offset(x: forward ? Space.giant * 2 : -Space.giant * 2).combined(with: .opacity),
-                        removal: .identity))
+                    .transition(.identity)
                 if let d = departure, !layout.filmstrip {
                     SurveyDepartingRow(departure: d, height: CGFloat(layout.height))
                         .id(d.token)
@@ -213,24 +211,11 @@ struct SurveyView: View {
             VStack(spacing: Space.l) {
                 if photos.indices.contains(i) {
                     let p = photos[i]
-                    let r = m.recommended.flatMap { id in photos.firstIndex { $0.id == id } }
-                    if let r, r != i, g.size.width >= CompareMetrics.pairMinWidth {
-                        // M15c refinement: looking at another frame shows it next to the suggestion, both large,
-                        // zoomed together, so the difference is seen, not remembered.
-                        let half = (g.size.width - Space.l) / 2
-                        HStack(spacing: Space.l) {
-                            hero(m, photo: photos[r], index: r, count: photos.count,
-                                 box: CGSize(width: half, height: heroHeight))
-                                .frame(width: half, height: heroHeight)
-                            hero(m, photo: p, index: i, count: photos.count,
-                                 box: CGSize(width: half, height: heroHeight), focusRing: true)
-                                .frame(width: half, height: heroHeight)
-                        }
-                    } else {
-                        hero(m, photo: p, index: i, count: photos.count,
-                             box: CGSize(width: g.size.width, height: heroHeight))
-                            .frame(width: g.size.width, height: heroHeight)
-                    }
+                    // M15e: always one large frame in the same place. The automatic pair view (suggestion next to the
+                    // viewed frame) changed the layout on every ← / →, which read as jumps; Side by Side compares.
+                    hero(m, photo: p, index: i, count: photos.count,
+                         box: CGSize(width: g.size.width, height: heroHeight))
+                        .frame(width: g.size.width, height: heroHeight)
                     heroInfo(photo: p, index: i,
                              chips: chips.indices.contains(i) ? chips[i] : [],
                              faces: f.people > 0 ? f.strip(frame: i).compactMap { $0 } : [])
@@ -242,9 +227,8 @@ struct SurveyView: View {
             .frame(width: g.size.width, height: g.size.height, alignment: .top)
         }
         .id(m.id)
-        .motionTransition(.asymmetric(
-            insertion: .offset(x: forward ? Space.giant * 2 : -Space.giant * 2).combined(with: .opacity),
-            removal: .opacity))
+        // M15e: the next moment replaces the last one in place; the header (number, ring) says it changed.
+        .transition(.identity)
     }
 
     /// The large frame: the whole photo, fitted; Z, Space (hold), a pinch or a double-click zoom it.
@@ -269,7 +253,8 @@ struct SurveyView: View {
             }
             .overlay(alignment: .topTrailing) { keeperToggle(p, index: i).padding(Space.m) }
             .id(p.id)
-            .transition(.opacity)
+            // M15e: swapped in place (no fade, no slide), like Photos; the thumbnail is already in memory.
+            .transition(.identity)
             .accessibilityElement(children: .contain)
             .accessibilityLabel(String(format: library.tr("surveyFrameA11y"), i + 1, count, gridTileAccessibilityLabel(p, library.lang)))
             .accessibilityValue([p.id == m.recommended ? library.tr("surveyBest") : nil,
@@ -359,8 +344,10 @@ struct SurveyView: View {
                 CompareThumb(photo: p, number: i + 1, count: photos.count, height: height,
                              recommended: p.id == m.recommended, keeper: session.isKeeper(p.id),
                              focused: i == session.focus) { shift in
-                    withMotion(.quick, reduceMotion: reduceMotion) {
-                        if shift { _ = session.toggleKeeper(i + 1) } else { session.moveFocus(i - session.focus) }
+                    if shift {
+                        withMotion(.quick, reduceMotion: reduceMotion) { _ = session.toggleKeeper(i + 1) }
+                    } else {
+                        session.moveFocus(i - session.focus)
                     }
                     focused = true
                 }
@@ -525,8 +512,9 @@ struct SurveyView: View {
             switch c {
             case .confirm: confirm(accepting: false)
             case .accept: confirm(accepting: true)
-            case .focusNext: withMotion(.quick, reduceMotion: reduceMotion) { session.moveFocus(1) }
-            case .focusPrevious: withMotion(.quick, reduceMotion: reduceMotion) { session.moveFocus(-1) }
+            // M15e: ← / → swap the large frame instantly (the strip's ring follows with its own short animation).
+            case .focusNext: session.moveFocus(1)
+            case .focusPrevious: session.moveFocus(-1)
             case .keep: withMotion(.quick, reduceMotion: reduceMotion) { session.keepFocused() }
             case .leaveOut: withMotion(.quick, reduceMotion: reduceMotion) { session.leaveOutFocused() }
             case .nextFace: nextFace()
@@ -577,12 +565,11 @@ struct SurveyView: View {
         library.applySurvey(d)
         let pos = session.position
         forward = true
-        departure = reduceMotion || layout == .large ? nil : SurveyDeparture(frames: m.frames, keepers: Set(d.keepers))
-        withMotion(.arrive, reduceMotion: reduceMotion) {
-            session = next
-            zoom = false
-            holdZoom = false
-        }
+        departure = nil      // M15e: no departing copy over the next moment (it read as a jump)
+        // M15e: the next moment is there at once (no spring on the whole stage).
+        session = next
+        zoom = false
+        holdZoom = false
         clearDeparture()
         AccessibilityNotification.Announcement(String(format: library.tr("surveyConfirmedA11y"), pos.number, pos.count, d.keepers.count)).post()
         if session.finished { startCompletion() }
@@ -592,7 +579,7 @@ struct SurveyView: View {
         guard session.current != nil else { return }
         forward = true
         departure = nil
-        withMotion(.arrive, reduceMotion: reduceMotion) { session.skip() }
+        session.skip()
         if session.finished { startCompletion() }
     }
 
@@ -603,7 +590,7 @@ struct SurveyView: View {
         forward = false
         departure = nil
         var e: SurveyEntry?
-        withMotion(.settle, reduceMotion: reduceMotion) { e = session.back() }
+        e = session.back()
         guard let e else { return }
         library.undoSurvey(e)
         AccessibilityNotification.Announcement(String(format: library.tr("surveyBackA11y"), e.index + 1)).post()
@@ -640,6 +627,17 @@ struct SurveyView: View {
     func momentChanged() {
         holdZoom = false
         zoom = false
+        prefetch()
+    }
+
+    /// M15e: every frame of this moment and of the next one decoded ahead at the large size, so ← / → and Next
+    /// show a sharp photo at once (no spinner, no soft stand-in, no grey box).
+    func prefetch() {
+        guard let m = session.current else { return }
+        var ids = m.frames
+        if let next = session.moments.dropFirst(session.index + 1).first { ids += next.frames }
+        let urls = ids.compactMap { library.photo($0)?.fileURL }
+        Task { for u in urls { _ = await ThumbnailCache.shared.image(for: u, side: 2048) } }
     }
 
     func clearDeparture() {
@@ -849,8 +847,6 @@ enum CompareMetrics {
     /// The line under the large frame (chips, faces, Keep Only This).
     static let infoHeight: CGFloat = Space.giant
     static let face: CGFloat = Space.xxxl + Space.l
-    /// From this width a frame other than the suggestion is shown next to it (two large photos).
-    static let pairMinWidth: CGFloat = Space.giant * 18
 }
 
 /// "3" and "Suggested" in the corner of a frame.

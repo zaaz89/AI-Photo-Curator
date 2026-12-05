@@ -18,7 +18,6 @@ struct QuickReviewView: View {
     @State private var showFaces = false
     @State private var showKeys = false
     /// Photos leaving the stage after a decision (signature 5), drawn over the next photo until they have gone.
-    @State private var ghosts: [Ghost] = []
     /// The stage's and the whole review's window frames, for the zoom from and back into a grid tile (signature 1).
     @State private var stageFrame: CGRect = .zero
     @State private var rootFrame: CGRect = .zero
@@ -34,6 +33,16 @@ struct QuickReviewView: View {
     @FocusState private var focused: Bool
 
     var photo: Photo? { session.current.flatMap(library.photo) }
+
+    /// M15e: the next two photos and the previous one are decoded ahead (same size as the stage), so the next
+    /// key shows a sharp photo at once instead of a spinner or a soft stand-in.
+    func prefetchAround() {
+        let ids = [session.index + 1, session.index + 2, session.index - 1]
+            .filter { session.queue.indices.contains($0) }.map { session.queue[$0] }
+        let urls = ids.compactMap { library.photo($0)?.fileURL }
+        guard !urls.isEmpty else { return }
+        Task { for u in urls { _ = await ThumbnailCache.shared.image(for: u, side: 2048) } }
+    }
 
     var body: some View {
         ZStack {
@@ -69,6 +78,7 @@ struct QuickReviewView: View {
         .onKeyPress(phases: .down) { press in handle(press) }
         .onAppear {
             begin(filter, ids: library.takeReviewSubset(), startAt: library.takeReviewStart()); focused = true
+            prefetchAround()
             openRequestedSurvey()
         }
         .onChange(of: library.surveyRequest) { _, _ in openRequestedSurvey() }
@@ -77,6 +87,7 @@ struct QuickReviewView: View {
         // Zoom never sticks: a new photo, focus moving away or the app going to the background resets it (#19).
         .onChange(of: session.current) { _, current in
             zoom = false
+            prefetchAround()
             // A key pressed while the photo was still flying in: the flight gives way to the next photo at once.
             if let f = library.zoomFlight, f.kind == .open, f.photoId != current { library.zoomFlight = nil }
         }
@@ -187,12 +198,9 @@ struct QuickReviewView: View {
                 // Hidden while it flies in from its grid tile; the flight hands over to it (signature 1).
                 .opacity(awaitingZoom(p) ? 0 : 1)
                 .id(p.id)
-                // The next photo arrives from 0.98 at once; the decided one leaves as a ghost above it (signature 5).
-                // Reduce Motion: a plain cross-fade.
-                .motionTransition(.asymmetric(insertion: .scale(scale: 0.98).combined(with: .opacity), removal: .identity))
-            ForEach(ghosts) { g in
-                DecisionGhost(image: g.image, ratio: g.ratio, action: g.action)
-            }
+                // M15e (owner: "the jumps between photos are weird"): the next photo replaces the last one in place,
+                // in the same frame, like Photos. No scale, no flying copy over it; the counters confirm the decision.
+                .transition(.identity)
         }
         .onGeometryChange(for: CGRect.self) { proxy in proxy.frame(in: .global) } action: { rect in
             stageFrame = rect
@@ -282,14 +290,8 @@ struct QuickReviewView: View {
         // The decision is recorded and the next photo shown at once, so fast or held keys never land twice on
         // the same photo or skip one; the counters in the top bar confirm it (no glyph over the photo).
         let position = session.index + 1, total = session.queue.count
-        // The decided photo leaves in the decision's direction as a ghost (from the image already in memory); the
-        // session moves on in the same instant, so the next key never waits for the motion.
-        let leaving = reduceMotion ? nil : ThumbnailCache.shared.cached(for: p.fileURL, side: 2048)
-        withMotion(.quick, reduceMotion: reduceMotion) {
-            session.record(action, previous: previous)
-            zoom = false
-        }
-        if let leaving { addGhost(Ghost(image: leaving, ratio: ratio(p), action: action)) }
+        session.record(action, previous: previous)
+        zoom = false
         AccessibilityNotification.Announcement(reviewAnnouncement(action, position: position, total: total, library.lang)).post()
         library.setReviewBookmark(filter, session.current)
     }
@@ -414,25 +416,6 @@ struct QuickReviewView: View {
     }
 
     // MARK: signature motion (M15 package 3B)
-
-    /// A photo that left the stage after a decision, kept on screen only while it animates away.
-    struct Ghost: Identifiable {
-        let id = UUID()
-        let image: NSImage
-        let ratio: Double
-        let action: ReviewAction
-    }
-
-    /// At most three ghosts at once (held keys); each one is gone after its motion (≤ 0.5 s).
-    func addGhost(_ g: Ghost) {
-        ghosts.append(g)
-        if ghosts.count > 3 { ghosts.removeFirst(ghosts.count - 3) }
-        let id = g.id
-        Task { @MainActor in
-            try? await Task.sleep(for: .milliseconds(500))
-            ghosts.removeAll { $0.id == id }
-        }
-    }
 
     /// Width / height as the stage fits it (the engine's size; 3:2 when unknown).
     func ratio(_ p: Photo) -> Double { Double(p.width ?? 3) / Double(max(p.height ?? 2, 1)) }
