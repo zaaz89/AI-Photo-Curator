@@ -184,3 +184,27 @@ the clocks sheet after a full review leaves clocks unmarked; the export celebrat
 **Package 4, token migration and cleanup:** radii to 5 tokens, `spacing:` and fonts to `Space`/`TypeRole`, ratchet
 covers `spacing:` and computed font sizes; removals pending the owner's OK: first-run carousel, Survey coach,
 stage counters, settings strip and sidebar Settings page (keep ⌘,), Wallpaper mark, Classic web window, export preview grid.
+
+## M15c: Compare screen redesign (2026-12-05, owner's screenshot)
+Problem seen in the running app: a close call opened every frame at 100% on the face (only skin visible), the same
+chips stood under all four frames, the reason said "Other reason, best overall look", ~60% of the window was empty,
+face avatars carried "?" badges. Presentation only (a separate thread reworks the selection logic).
+- Default layout **Large Photo**: the suggested frame whole and large, every frame in a strip below (centred when it
+  fits, scrolling with the focus when not). ←/→ or a click in the strip changes the large frame; 1–9 keep only that
+  frame; ⇧-click / ⇧digit / the tick on the large frame keep it too or leave it out; "Keep Only This" under it.
+  Z, holding Space, pinch or double-click zoom the large frame. **Side by Side** stays (header picker, remembered).
+- No automatic zoom on any moment; "Close call" is a quiet capsule whose help says Z compares the faces.
+- Chips only where they tell frames apart (`distinctChips`); the reason in plain language (`CompareReason`:
+  engine reasons the app has words for, else the suggested frame's own telling chips, else "The frames are very
+  similar; frame 3 looks best overall."). "Confidence: high/medium" capsule removed. "Best" badge now "Suggested".
+- Faces only under the large frame, without "?" placeholders; Side by Side keeps empty slots so people line up.
+Not compiled (Linux). Risk spots: `largeStage` GeometryReader arithmetic, `hero` modifier chain, the segmented
+`Picker` taking keyboard focus (click the photo if arrows stop working).
+### Visual checklist
+1. Open Compare on a close-call moment: whole photos, suggested frame large, strip of all frames below, no empty half.
+2. ←/→: the large frame changes with a soft cross-fade; the strip ring follows. 2: only frame 2 kept.
+3. Chips: none when all frames look alike; the subtitle then says the frames are very similar.
+4. Z zooms the large frame on the face; double-click zooms where clicked; Esc / Z back to whole.
+5. Layout picker → Side by Side: the old layout, without auto zoom and "?" faces; the choice is remembered.
+6. Next ↩ applies the ticked frames; Back (⌫) restores the previous moment with its large frame.
+7. VoiceOver: strip thumbnails read "Frame 2 of 4 …, Kept"; the large frame has Keep Only This / Also Keep actions.

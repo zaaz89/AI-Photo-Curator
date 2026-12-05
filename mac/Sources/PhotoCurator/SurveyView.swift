@@ -8,6 +8,9 @@ import SwiftUI
 // frames together. State and rules: `SurveySession` (CuratorCore/Survey.swift); keys: `ReviewKeymap` (.survey).
 // M15b: the only place a moment is decided (R1); the footer has Skip and Next only (R5: A and ⌫ are keys, listed
 // in the shortcut bar and the keys card); help is the bar plus the keys card behind ? (R4: no coach, no button).
+// M15c (owner, 2026-12-05): the default layout is one frame large (the suggested one first) with every frame in a
+// strip below; side by side stays as the other layout. Nothing zooms by itself; chips show only what tells the
+// frames apart; the reason is plain language (`CompareReason`). Presentation only: the choice is unchanged.
 // Writes: `LibraryModel.applySurvey` / `undoSurvey`. Motion never delays a key: the state changes at once and the
 // leaving moment is drawn by a separate, non-interactive layer that clears itself after `motionBudget`.
 
@@ -36,6 +39,8 @@ struct SurveyView: View {
     @State private var departure: SurveyDeparture?
     @State private var forward = true
     @State private var completionTask: Task<Void, Never>?
+    /// M15c: Large Photo (default) or Side by Side, remembered across moments and launches.
+    @AppStorage("compare.layout") private var layoutRaw = CompareLayout.large.rawValue
     @FocusState private var focused: Bool
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -48,6 +53,7 @@ struct SurveyView: View {
     }
 
     var zoomed: Bool { zoom || holdZoom }
+    var layout: CompareLayout { CompareLayout(rawValue: layoutRaw) ?? .large }
 
     var body: some View {
         VStack(spacing: Space.l) {
@@ -70,6 +76,7 @@ struct SurveyView: View {
         .onDisappear { completionTask?.cancel() }
         .onChange(of: session.current?.id) { _, _ in momentChanged() }
         .onChange(of: session.focus) { _, _ in if zoomed { centreOnFace() } }
+        .onChange(of: layoutRaw) { _, _ in focused = true }
         .onChange(of: focused) { _, f in if !f { holdZoom = false } }
         .onChange(of: scenePhase) { _, _ in holdZoom = false }
         .onChange(of: library.reviewUndoRequest) { _, _ in back() }
@@ -98,6 +105,13 @@ struct SurveyView: View {
                 }
             }
             Spacer(minLength: 0)
+            Picker(library.tr("compareLayoutLabel"), selection: $layoutRaw) {
+                ForEach(CompareLayout.allCases, id: \.self) { l in
+                    Label(library.tr(l.textKey), systemImage: l.symbol).tag(l.rawValue)
+                }
+            }
+            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            .help(library.tr("compareLayoutLabel"))
             Button { toggleZoom() } label: {
                 Label(library.tr(zoomed ? "a11yZoomFit" : "zoomToggle"),
                       systemImage: zoomed ? "arrow.down.right.and.arrow.up.left" : "plus.magnifyingglass")
@@ -107,34 +121,41 @@ struct SurveyView: View {
         }
     }
 
+    /// Only a close call is worth a word (quietly); "Confidence: high" on every other moment was noise (M15c).
     @ViewBuilder
     func confidence(_ m: SurveyMoment) -> some View {
         if m.isCloseCall {
             Label(library.tr("surveyCloseCall"), systemImage: "scalemass")
-                .font(TypeRole.label.weight(.semibold))
-                .padding(.horizontal, Space.m).padding(.vertical, Space.xxs)
-                .background(StatusColor.look, in: .capsule)
-                .foregroundStyle(StatusColor.onLook)
-                .help(library.tr("surveyCloseCallHelp"))
-        } else if let c = m.confidence {
-            Text(library.tr(c.textKey))
                 .font(TypeRole.label)
                 .padding(.horizontal, Space.m).padding(.vertical, Space.xxs)
                 .background(.ultraThinMaterial, in: .capsule)
                 .foregroundStyle(.secondary)
+                .help(library.tr("surveyCloseCallHelp"))
         }
     }
 
-    /// "Frame 2 is the best: sharpest frame, eyes open on all faces": the engine's reasons, else the best frame's
-    /// positive chips.
+    /// The chips of every frame of the moment, in frame order, with the ones all frames share removed (M15c).
+    func distinctChipsOf(_ m: SurveyMoment) -> [[SurveyChip]] {
+        distinctChips(m.frames.map { id in library.photo(id).map { surveyChips($0) } ?? [] })
+    }
+
+    /// "Frame 2 is the best: sharpest frame, eyes open on all faces", or "The frames are very similar; frame 3 looks
+    /// best overall." when nothing tells them apart. Engine codes without words are left out (M15c).
     func whyText(_ m: SurveyMoment) -> String? {
         guard let rec = m.recommended, let n = m.frames.firstIndex(of: rec) else { return nil }
-        var parts = m.reasons.map { library.trCode("why_", $0, other: "reason_other") }
-        if parts.isEmpty, let p = library.photo(rec) {
-            parts = surveyChips(p).filter(\.positive).map { library.tr($0.textKey) }
+        let known = m.reasons.filter { Strings.codeText(prefix: "why_", code: $0, otherKey: "reason_other", library.lang).known }
+        let distinct = distinctChipsOf(m)
+        let own = distinct.indices.contains(n) ? distinct[n] : []
+        switch CompareReason.make(frame: n + 1, knownCodes: known, distinct: own) {
+        case .engine(let frame, let codes):
+            let words = codes.map { library.trCode("why_", $0, other: "reason_other") }
+            return String(format: library.tr("surveyWhy"), frame, words.joined(separator: ", "))
+        case .chips(let frame, let chips):
+            let words = chips.map { library.tr($0.textKey).lowercased() }
+            return String(format: library.tr("surveyWhy"), frame, words.joined(separator: ", "))
+        case .similar(let frame):
+            return String(format: library.tr("compareSimilar"), frame)
         }
-        guard !parts.isEmpty else { return nil }
-        return String(format: library.tr("surveyWhy"), n + 1, parts.joined(separator: ", "))
     }
 
     func faces(_ m: SurveyMoment) -> SurveyFaces {
@@ -147,7 +168,15 @@ struct SurveyView: View {
         Double(Space.s + SurveyFrame.chipHeight + (people > 0 ? Space.s + SurveyFrame.maxFace : 0))
     }
 
+    @ViewBuilder
     func stage(_ m: SurveyMoment) -> some View {
+        switch layout {
+        case .large: largeStage(m)
+        case .sideBySide: sideStage(m)
+        }
+    }
+
+    func sideStage(_ m: SurveyMoment) -> some View {
         let photos = m.frames.compactMap { library.photo($0) }
         let f = faces(m)
         let ratios = photos.map(SurveyFrame.ratio)
@@ -169,14 +198,173 @@ struct SurveyView: View {
         }
     }
 
+    // MARK: Large Photo layout (M15c)
+
+    /// One frame large, the suggested one when the moment opens (focus starts on the first keeper), every frame in
+    /// a strip below. ←/→ or a click in the strip changes the large frame; 1–9 keep only that frame; Z zooms it.
+    func largeStage(_ m: SurveyMoment) -> some View {
+        let photos = m.frames.compactMap { library.photo($0) }
+        let chips = distinctChipsOf(m)
+        let f = faces(m)
+        let i = min(max(session.focus, 0), max(photos.count - 1, 0))
+        return GeometryReader { g in
+            let strip = min(CompareMetrics.stripMax, max(CompareMetrics.stripMin, g.size.height * 0.14))
+            let heroHeight = max(g.size.height - strip - CompareMetrics.infoHeight - Space.l * 2, CompareMetrics.stripMax)
+            VStack(spacing: Space.l) {
+                if photos.indices.contains(i) {
+                    let p = photos[i]
+                    hero(m, photo: p, index: i, count: photos.count,
+                         box: CGSize(width: g.size.width, height: heroHeight))
+                        .frame(width: g.size.width, height: heroHeight)
+                    heroInfo(photo: p, index: i,
+                             chips: chips.indices.contains(i) ? chips[i] : [],
+                             faces: f.people > 0 ? f.strip(frame: i).compactMap { $0 } : [])
+                        .frame(height: CompareMetrics.infoHeight)
+                }
+                filmstrip(m, photos: photos, height: strip, width: g.size.width)
+                    .frame(height: strip)
+            }
+            .frame(width: g.size.width, height: g.size.height, alignment: .top)
+        }
+        .id(m.id)
+        .motionTransition(.asymmetric(
+            insertion: .offset(x: forward ? Space.giant * 2 : -Space.giant * 2).combined(with: .opacity),
+            removal: .opacity))
+    }
+
+    /// The large frame: the whole photo, fitted; Z, Space (hold), a pinch or a double-click zoom it.
+    func hero(_ m: SurveyMoment, photo p: Photo, index i: Int, count: Int, box: CGSize) -> some View {
+        let ratio = SurveyFrame.ratio(p)
+        let width = min(box.width, box.height * CGFloat(ratio))
+        let height = width / CGFloat(ratio)
+        let keeper = session.isKeeper(p.id)
+        return ZoomablePhoto(url: p.fileURL, ratio: ratio, pixelWidth: p.width, zoomed: zoomed && !p.isVideo,
+                             centre: $centre, onZoomChange: { on in
+                                 // The double-click / pinch already set `centre` (the clicked point): keep it.
+                                 if on && !p.isVideo { zoom = true } else { zoom = false; holdZoom = false }
+                             })
+            .frame(width: width, height: height)
+            .overlay {
+                RoundedRectangle(cornerRadius: Radius.medium)
+                    .strokeBorder(keeper ? StatusColor.kept : Color.clear, lineWidth: 2)
+            }
+            .overlay(alignment: .topLeading) {
+                CompareBadges(number: i + 1, recommended: p.id == m.recommended).padding(Space.m)
+            }
+            .overlay(alignment: .topTrailing) { keeperToggle(p, index: i).padding(Space.m) }
+            .id(p.id)
+            .transition(.opacity)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel(String(format: library.tr("surveyFrameA11y"), i + 1, count, gridTileAccessibilityLabel(p, library.lang)))
+            .accessibilityValue([p.id == m.recommended ? library.tr("surveyBest") : nil,
+                                 library.tr(keeper ? "surveyKeep" : "surveyOut")].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityAction(named: Text(library.tr("compareKeepOnly"))) {
+                withMotion(.quick, reduceMotion: reduceMotion) { _ = session.pick(i + 1) }
+            }
+            .accessibilityAction(named: Text(library.tr(keeper ? "compareLeaveOut" : "compareAlsoKeep"))) {
+                withMotion(.quick, reduceMotion: reduceMotion) { _ = session.toggleKeeper(i + 1) }
+            }
+            .accessibilityAction(named: Text(library.tr("surveyConfirm"))) { confirm(accepting: false) }
+    }
+
+    /// The tick in the corner of the large frame: in or out of the album, one click to change it (⇧+digit too).
+    func keeperToggle(_ p: Photo, index i: Int) -> some View {
+        let keeper = session.isKeeper(p.id)
+        return Button {
+            withMotion(.quick, reduceMotion: reduceMotion) { _ = session.toggleKeeper(i + 1) }
+            focused = true
+        } label: {
+            Image(systemName: keeper ? "checkmark.circle.fill" : "circle")
+                .font(TypeRole.sectionTitle)
+                .foregroundStyle(keeper ? StatusColor.kept : Color.white.opacity(0.85))
+                .shadow(radius: 4)
+                .contentTransition(.symbolEffect(.replace))
+        }
+        .buttonStyle(.plain)
+        .help(library.tr(keeper ? "compareLeaveOut" : "compareAlsoKeep") + " (⇧\(i + 1))")
+        .accessibilityHidden(true)
+    }
+
+    /// Under the large frame: what tells it apart, its faces, and "Keep Only This" when it is not the only keeper.
+    func heroInfo(photo p: Photo, index i: Int, chips: [SurveyChip], faces: [Photo.Faces.Box]) -> some View {
+        HStack(spacing: Space.l) {
+            CompareChips(chips: chips)
+            Spacer(minLength: 0)
+            if !faces.isEmpty {
+                HStack(spacing: Space.s) {
+                    ForEach(faces.indices, id: \.self) { r in
+                        FaceCrop(url: p.fileURL, box: faces[r], size: CompareMetrics.face)
+                    }
+                }
+                .accessibilityHidden(true)
+            }
+            if session.keepers != [p.id] {
+                Button {
+                    withMotion(.quick, reduceMotion: reduceMotion) { _ = session.pick(i + 1) }
+                    focused = true
+                } label: {
+                    Label(library.tr("compareKeepOnly"), systemImage: "checkmark.circle")
+                }
+                .buttonStyle(.bordered)
+                .help(library.tr("compareKeepOnly") + " (\(i + 1))")
+            }
+        }
+    }
+
+    /// Every frame of the moment, small; centred when they fit, scrolling (following the focus) when they don't.
+    @ViewBuilder
+    func filmstrip(_ m: SurveyMoment, photos: [Photo], height: CGFloat, width: CGFloat) -> some View {
+        let total = photos.reduce(CGFloat(0)) { $0 + height * CGFloat(SurveyFrame.ratio($1)) }
+            + Space.s * CGFloat(max(photos.count - 1, 0))
+        if total <= width {
+            thumbs(m, photos: photos, height: height)
+                .frame(maxWidth: .infinity)
+        } else {
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: false) {
+                    thumbs(m, photos: photos, height: height)
+                        .padding(.horizontal, Space.xs)
+                }
+                .onAppear {
+                    // The suggested frame may be past the edge of a long strip: show it when the moment opens.
+                    if m.frames.indices.contains(session.focus) { proxy.scrollTo(m.frames[session.focus], anchor: .center) }
+                }
+                .onChange(of: session.focus) { _, i in
+                    guard m.frames.indices.contains(i) else { return }
+                    withMotion(.settle, reduceMotion: reduceMotion) { proxy.scrollTo(m.frames[i], anchor: .center) }
+                }
+            }
+        }
+    }
+
+    func thumbs(_ m: SurveyMoment, photos: [Photo], height: CGFloat) -> some View {
+        HStack(spacing: Space.s) {
+            ForEach(Array(photos.enumerated()), id: \.element.id) { i, p in
+                CompareThumb(photo: p, number: i + 1, count: photos.count, height: height,
+                             recommended: p.id == m.recommended, keeper: session.isKeeper(p.id),
+                             focused: i == session.focus) { shift in
+                    withMotion(.quick, reduceMotion: reduceMotion) {
+                        if shift { _ = session.toggleKeeper(i + 1) } else { session.moveFocus(i - session.focus) }
+                    }
+                    focused = true
+                }
+                .id(p.id)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(library.tr("compareStripA11y"))
+    }
+
     @ViewBuilder
     func row(_ m: SurveyMoment, photos: [Photo], faces: SurveyFaces, layout: SurveyLayout) -> some View {
+        let chips = distinctChipsOf(m)
         let cells = ForEach(Array(photos.enumerated()), id: \.element.id) { i, p in
             let isFocused = i == session.focus
             SurveyFrame(photo: p, number: i + 1, count: photos.count,
                         height: CGFloat(isFocused ? layout.focusedHeight : layout.height),
                         recommended: p.id == m.recommended, keeper: session.isKeeper(p.id), focused: isFocused,
-                        zoomed: zoomed, centre: $centre, faces: faces.strip(frame: i),
+                        zoomed: zoomed, centre: $centre, chips: chips.indices.contains(i) ? chips[i] : [],
+                        faces: faces.strip(frame: i),
                         activeFace: zoomed && faces.people > 1 ? session.face : nil) { shift in
                 withMotion(.quick, reduceMotion: reduceMotion) {
                     if shift { session.toggleKeeper(i + 1) } else { session.pick(i + 1) }
@@ -373,7 +561,7 @@ struct SurveyView: View {
         library.applySurvey(d)
         let pos = session.position
         forward = true
-        departure = reduceMotion ? nil : SurveyDeparture(frames: m.frames, keepers: Set(d.keepers))
+        departure = reduceMotion || layout == .large ? nil : SurveyDeparture(frames: m.frames, keepers: Set(d.keepers))
         withMotion(.arrive, reduceMotion: reduceMotion) {
             session = next
             zoom = false
@@ -432,16 +620,10 @@ struct SurveyView: View {
         centre = faces(m).zoomTarget(person: session.face, frame: session.focus, fallback: boxes)
     }
 
-    /// A new moment: zoom off, except a close call with faces, which opens on the faces at 100% (M14c).
+    /// A new moment always opens on whole photos (M15c: the close-call auto zoom showed only skin; Z zooms).
     func momentChanged() {
         holdZoom = false
-        guard let m = session.current else { zoom = false; return }
-        if m.isCloseCall && faces(m).people > 0 {
-            centreOnFace()
-            zoom = true
-        } else {
-            zoom = false
-        }
+        zoom = false
     }
 
     func clearDeparture() {
@@ -486,6 +668,8 @@ struct SurveyFrame: View {
     let focused: Bool
     let zoomed: Bool
     @Binding var centre: ZoomPoint
+    /// The chips that tell this frame apart from the others (M15c: shared chips are left out).
+    let chips: [SurveyChip]
     /// This frame's faces, one per person in the same order under every frame (nil: not found here).
     let faces: [Photo.Faces.Box?]
     /// The person N (or Tab while zoomed) is on (ringed in every frame).
@@ -516,7 +700,7 @@ struct SurveyFrame: View {
                 .motionAnimation(.quick, value: keeper)
                 .motionAnimation(.quick, value: focused)
                 .motionAnimation(.settle, value: height)
-            chips.frame(height: Self.chipHeight, alignment: .leading)
+            CompareChips(chips: chips).frame(height: Self.chipHeight, alignment: .leading)
             if !faces.isEmpty { faceStrip(width: width) }
         }
         .frame(width: width, alignment: .leading)
@@ -554,19 +738,6 @@ struct SurveyFrame: View {
             .help(library.tr(keeper ? "surveyKeep" : "surveyOut"))
     }
 
-    var chips: some View {
-        HStack(spacing: Space.xs) {
-            ForEach(surveyChips(photo), id: \.self) { c in
-                Label(library.tr(c.textKey), systemImage: c.symbol)
-                    .font(TypeRole.caption.weight(.medium)).lineLimit(1)
-                    .padding(.horizontal, Space.s).padding(.vertical, Space.xxs)
-                    .background((c.positive ? StatusColor.kept : StatusColor.look).opacity(0.22), in: .capsule)
-                    .foregroundStyle(c.positive ? StatusColor.kept : StatusColor.look)
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
     func faceStrip(width: CGFloat) -> some View {
         let n = CGFloat(max(faces.count, 1))
         let size = min(Self.maxFace, max(Space.xxxl, (width - Space.s * (n - 1)) / n))
@@ -576,10 +747,8 @@ struct SurveyFrame: View {
                     if let b = faces[r] {
                         FaceCrop(url: photo.fileURL, box: b, size: size)
                     } else {
-                        Circle().strokeBorder(.tertiary, style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
-                            .frame(width: size, height: size)
-                            .overlay { Image(systemName: "person.crop.circle.badge.questionmark").foregroundStyle(.tertiary) }
-                            .help(library.tr("faceNotFound"))
+                        // Not found in this frame: an empty slot keeps the people lined up (M15c: no "?" badge).
+                        Color.clear.frame(width: size, height: size)
                     }
                 }
                 .overlay { Circle().strokeBorder(StatusColor.accent, lineWidth: activeFace == r ? 3 : 0) }
@@ -652,5 +821,115 @@ struct ShortcutBar: View {
         .frame(maxWidth: .infinity)
         .accessibilityElement(children: .contain)
         .accessibilityLabel(library.tr("barA11y"))
+    }
+}
+
+// MARK: Compare parts (M15c)
+
+enum CompareMetrics {
+    /// The strip's height range under the large frame.
+    static let stripMin: CGFloat = Space.giant + Space.xxxl
+    static let stripMax: CGFloat = Space.giant * 2 + Space.xxxl
+    /// The line under the large frame (chips, faces, Keep Only This).
+    static let infoHeight: CGFloat = Space.giant
+    static let face: CGFloat = Space.xxxl + Space.l
+}
+
+/// "3" and "Suggested" in the corner of a frame.
+struct CompareBadges: View {
+    @EnvironmentObject var library: LibraryModel
+    let number: Int
+    let recommended: Bool
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            Text("\(number)").font(TypeRole.label.weight(.bold)).monospacedDigit()
+                .padding(.horizontal, Space.s).padding(.vertical, Space.xxs)
+                .background(.regularMaterial, in: .rect(cornerRadius: Radius.small))
+            if recommended {
+                Label(library.tr("surveyBest"), systemImage: "sparkles")
+                    .font(TypeRole.label.weight(.semibold))
+                    .padding(.horizontal, Space.s).padding(.vertical, Space.xxs)
+                    .background(.regularMaterial, in: .capsule)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The chips that tell a frame apart (problems orange, strengths green); nothing when the frames are alike.
+struct CompareChips: View {
+    @EnvironmentObject var library: LibraryModel
+    let chips: [SurveyChip]
+
+    var body: some View {
+        HStack(spacing: Space.xs) {
+            ForEach(chips, id: \.self) { c in
+                Label(library.tr(c.textKey), systemImage: c.symbol)
+                    .font(TypeRole.caption.weight(.medium)).lineLimit(1)
+                    .padding(.horizontal, Space.s).padding(.vertical, Space.xxs)
+                    .background((c.positive ? StatusColor.kept : StatusColor.look).opacity(0.22), in: .capsule)
+                    .foregroundStyle(c.positive ? StatusColor.kept : StatusColor.look)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+/// One frame in the strip: number, a tick when kept, a sparkle on the suggested one, a ring on the one shown large.
+/// Click shows it large; ⇧-click keeps it too or leaves it out.
+struct CompareThumb: View {
+    @EnvironmentObject var library: LibraryModel
+    let photo: Photo
+    let number: Int
+    let count: Int
+    let height: CGFloat
+    let recommended: Bool
+    let keeper: Bool
+    let focused: Bool
+    let tap: (Bool) -> Void
+
+    var body: some View {
+        let width = height * CGFloat(SurveyFrame.ratio(photo))
+        Thumbnail(url: photo.fileURL, side: 512, fill: true)
+            .frame(width: width, height: height)
+            .clipShape(.rect(cornerRadius: Radius.small))
+            .overlay {
+                RoundedRectangle(cornerRadius: Radius.small)
+                    .strokeBorder(focused ? StatusColor.accent : Color.clear, lineWidth: 3)
+            }
+            .overlay(alignment: .topLeading) {
+                Text("\(number)").font(TypeRole.caption.weight(.bold)).monospacedDigit()
+                    .padding(.horizontal, Space.xs).padding(.vertical, Space.xxs)
+                    .background(.regularMaterial, in: .rect(cornerRadius: Radius.small))
+                    .padding(Space.xs)
+            }
+            .overlay(alignment: .topTrailing) {
+                if keeper {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(TypeRole.label).symbolRenderingMode(.palette).foregroundStyle(.white, StatusColor.kept)
+                        .padding(Space.xs)
+                }
+            }
+            .overlay(alignment: .bottomLeading) {
+                if recommended {
+                    Image(systemName: "sparkles").font(TypeRole.caption.weight(.semibold))
+                        .padding(Space.xxs)
+                        .background(.regularMaterial, in: .circle)
+                        .padding(Space.xs)
+                }
+            }
+            .opacity(keeper || focused ? 1 : 0.6)
+            .motionAnimation(.quick, value: focused)
+            .motionAnimation(.quick, value: keeper)
+            .contentShape(.rect)
+            .onTapGesture { tap(NSEvent.modifierFlags.contains(.shift)) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(String(format: library.tr("surveyFrameA11y"), number, count, gridTileAccessibilityLabel(photo, library.lang)))
+            .accessibilityValue([recommended ? library.tr("surveyBest") : nil, library.tr(keeper ? "surveyKeep" : "surveyOut")]
+                .compactMap { $0 }.joined(separator: ", "))
+            .accessibilityHint(library.tr("compareShowFrame"))
+            .accessibilityAddTraits(focused ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { tap(false) }
     }
 }

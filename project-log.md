@@ -595,3 +595,10 @@ Open: Mac bench (see the note); whether 30 % stays the default share; 2048 px in
 Imported `claude/apple-polish` (M15a + M15b + speed/empty-folder, tip e57724d) from the project bundle, pushed, PR #24, base `claude/m14c-survey`. No compile fix needed.
 Results: `scripts/test-mac.sh` all Swift tests pass (156 + 12), `scripts/build-mac-app.sh` OK, `uv run pytest` 191 passed, token check OK.
 Open: owner merges #22, #23, #24 in order; visual check of the Toskana 2026 chip and the 3-step flow in the running app; Mac bench at 30 %.
+
+### 2026-12-05, Claude (project thread): M15c Compare redesign (`claude/compare-redesign`, on top of PR #24)
+Owner found the Compare screen poor in the running app (face-crop auto zoom, identical chips, "Other reason",
+empty space, "?" faces). Presentation only: Large Photo layout (suggested frame large + strip) as default, Side by Side
+kept, no auto zoom, chips only where frames differ, plain-language reason, quiet close-call capsule.
+New `CuratorCore/ComparePresentation.swift` (+2 tests in SurveyTests), 10 strings. Token check OK.
+Swift NOT compiled (Linux). Details, risk spots and checklist: `notes/m15-apple-polish.md` (M15c).

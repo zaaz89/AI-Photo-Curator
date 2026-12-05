@@ -211,3 +211,23 @@ private func moment(_ id: Int, _ frames: [Int], best: Int? = nil, margin: Double
     #expect(surveyLayout(ratios: Array(repeating: 1.5, count: 6), width: 700, height: 700, below: 100).filmstrip)
     #expect(surveyLayout(ratios: [], width: 100, height: 100, below: 0).height == 0)
 }
+
+
+// M15c: Compare presentation.
+
+@Test func distinctChipsDropWhatEveryFrameShares() {
+    let all: [[SurveyChip]] = [[.lookingAway, .sharpFace], [.lookingAway, .sharpFace], [.lookingAway, .sharpFace, .eyesOpen]]
+    #expect(distinctChips(all) == [[], [], [.eyesOpen]])
+    #expect(distinctChips([[.sharp]]) == [[.sharp]])
+    #expect(distinctChips([]) == [])
+    #expect(distinctChips([[.eyesClosed], [.sharpFace]]) == [[.eyesClosed], [.sharpFace]])
+}
+
+@Test func compareReasonIsPlainLanguage() {
+    // Only a generic engine code and no telling chip: say the frames are alike, never "Other reason".
+    #expect(CompareReason.make(frame: 3, knownCodes: ["best overall look"], distinct: []) == .similar(frame: 3))
+    #expect(CompareReason.make(frame: 3, knownCodes: [], distinct: [.lookingAway]) == .similar(frame: 3))
+    #expect(CompareReason.make(frame: 2, knownCodes: [], distinct: [.lookingAway, .eyesOpen]) == .chips(frame: 2, chips: [.eyesOpen]))
+    #expect(CompareReason.make(frame: 1, knownCodes: ["sharpest frame", "best overall look"], distinct: [.eyesOpen])
+            == .engine(frame: 1, codes: ["sharpest frame"]))
+}
