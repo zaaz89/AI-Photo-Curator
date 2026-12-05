@@ -590,3 +590,8 @@ in a block neither M15 patch touches). Details and numbers: `notes/m15-speed-and
 Tests: `uv run pytest` 191 passed (177 + 9 `test_m15_folder_read.py` + 5 `test_m15_speed.py`), with ExifTool.
 NOT done: Swift not compiled; Mac bench at 30 % not run; Apple Vision not measured; the running app not looked at.
 Open: Mac bench (see the note); whether 30 % stays the default share; 2048 px input for Apple Vision in the helper.
+
+### 2026-12-05, Claude (Mac): M15 compiled on the Mac, PR #24
+Imported `claude/apple-polish` (M15a + M15b + speed/empty-folder, tip e57724d) from the project bundle, pushed, PR #24, base `claude/m14c-survey`. No compile fix needed.
+Results: `scripts/test-mac.sh` all Swift tests pass (156 + 12), `scripts/build-mac-app.sh` OK, `uv run pytest` 191 passed, token check OK.
+Open: owner merges #22, #23, #24 in order; visual check of the Toskana 2026 chip and the 3-step flow in the running app; Mac bench at 30 %.
